@@ -47,7 +47,19 @@ for process in WebKitWebProcess WebKitNetworkProcess; do
 done
 # Click the frontend's New Project button and verify the wizard content appears.
 tesseract screenshot.png stdout tsv 2>/dev/null > welcome.tsv
-read -r click_x click_y < <(awk -F '\t' 'tolower($12) == "new" {print int($7 + $9/2), int($8 + $10/2); exit}' welcome.tsv)
+read -r click_x click_y < <(awk -F '\t' '
+  $1 == 5 {
+    line = $2 ":" $3 ":" $4 ":" $5
+    word = tolower($12)
+    if (word == "project" && previous_word == "new" && previous_line == line) {
+      print int((previous_left + $7 + $9) / 2), int($8 + $10 / 2)
+      exit
+    }
+    previous_word = word
+    previous_line = line
+    previous_left = $7
+  }
+' welcome.tsv)
 action_started=$(date +%s%3N)
 xdotool mousemove --window "$window" "$click_x" "$click_y" click 1
 for ((i=0; i<20; i++)); do

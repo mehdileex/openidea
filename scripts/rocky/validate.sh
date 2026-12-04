@@ -25,6 +25,7 @@ test -f "$appdir/usr/lib/libgcc_s.so.1"
 python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$1/validation.txt"
 LD_LIBRARY_PATH="$appdir/usr/lib" \
 GIO_EXTRA_MODULES="$appdir/usr/lib/gio/modules" \
+XDG_DATA_DIRS="$appdir/usr/share:/usr/local/share:/usr/share" \
 LIBGL_DRIVERS_PATH="$appdir/usr/lib/dri" \
 __EGL_VENDOR_LIBRARY_DIRS="$appdir/usr/share/glvnd/egl_vendor.d" \
 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \

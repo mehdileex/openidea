@@ -89,7 +89,7 @@ jobs:
         run: |
           dnf -y install epel-release
           dnf -y --enablerepo=crb install \
-            git tar xz gzip file findutils binutils gcc gcc-c++ make cmake perl python3 jq \
+            git tar xz gzip unzip zstd file findutils binutils gcc gcc-c++ make cmake perl python3 jq \
             pkgconf-pkg-config openssl-devel sqlite-devel gtk3-devel glib2-devel gdk-pixbuf2-modules \
             libatomic libpsl-devel libzstd-devel krb5-devel libnghttp2-devel brotli-devel \
             libffi-devel pcre2-devel libmount-devel libselinux-devel expat-devel \

@@ -59,7 +59,7 @@ cp -L /usr/lib64/libgallium-*.so "$usr/lib/"
 for soname in libEGL.so.1 libEGL_mesa.so.0 libGL.so.1 libGLX.so.0 libGLX_mesa.so.0 libGLESv2.so.2; do
   cp -L "/usr/lib64/$soname" "$usr/lib/"
 done
-cp -L /usr/lib64/libstdc++.so.6 /usr/lib64/libgcc_s.so.1 "$usr/lib/"
+cp -L /usr/lib64/libstdc++.so.6 "$usr/lib/"
 cp /usr/share/glvnd/egl_vendor.d/50_mesa.json "$usr/share/glvnd/egl_vendor.d/"
 cp -a /usr/lib64/gdk-pixbuf-2.0 "$usr/lib/"
 cp -a /usr/lib64/gtk-3.0 "$usr/lib/"
@@ -85,6 +85,14 @@ download() {
   curl --fail --location --retry 3 -o "$path" "$url"
   echo "$checksum  $path" | sha256sum --check
 }
+# Rocky's libgcc links _dl_find_object@GLIBC_2.35, which the target may lack.
+# Extract only a compatible libgcc from the checksum-pinned original dependency lock.
+download "$work/libgcc.conda" \
+  https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_7.conda \
+  e031634c3a928f9594eba868bc46ef5230d6571a364a0c63215b06c4563bfcea
+unzip -p "$work/libgcc.conda" 'pkg-*.tar.zst' | tar --zstd -xOf - lib/libgcc_s.so.1 \
+  > "$usr/lib/libgcc_s.so.1"
+chmod 755 "$usr/lib/libgcc_s.so.1"
 download "$work/appimagetool" \
   https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
   ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0

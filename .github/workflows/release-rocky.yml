@@ -91,6 +91,11 @@ jobs:
           dnf -y --enablerepo=crb install \
             git tar xz gzip file findutils binutils gcc gcc-c++ make cmake perl python3 jq \
             pkgconf-pkg-config openssl-devel sqlite-devel gtk3-devel glib2-devel gdk-pixbuf2-modules \
+            libpsl-devel libzstd-devel krb5-devel libnghttp2-devel brotli-devel \
+            libffi-devel pcre2-devel libmount-devel libselinux-devel expat-devel \
+            libgcrypt-devel libtasn1-devel libjpeg-turbo-devel libepoxy-devel libxml2-devel \
+            libxslt-devel libpng-devel libwebp-devel libicu-devel libsecret-devel \
+            enchant2-devel hyphen-devel woff2-devel lcms2-devel wayland-devel \
             libxdo-devel libappindicator-gtk3-devel librsvg2-devel patchelf \
             gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
             glib-networking mesa-dri-drivers mesa-libEGL mesa-libGL \
@@ -123,6 +128,8 @@ jobs:
       - name: Build and package OpenIDEA
         run: |
           tar -C /opt -xzf webkit-rocky98.tar.gz
+          PKG_CONFIG_PATH=/opt/openidea-webkit/lib/pkgconfig \
+            pkg-config --libs --cflags webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0
           bash scripts/rocky/build.sh
       - uses: actions/upload-artifact@v4
         with:

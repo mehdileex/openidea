@@ -76,6 +76,9 @@ jobs:
     needs: webkit
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CARGO_HOME: /opt/openidea-cargo
+      RUSTUP_HOME: /opt/openidea-rustup
     container:
       image: quay.io/rockylinux/rockylinux:9.8
     defaults:
@@ -95,15 +98,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
-        with:
-          node-version: '22.23.5'
-      - name: Install the pinned pnpm and Rust toolchains
+      - name: Install the pinned Node, pnpm and Rust toolchains
         run: |
+          node_archive=node-v22.23.5-linux-x64.tar.xz
+          curl --fail --location --retry 3 "https://nodejs.org/dist/v22.23.5/$node_archive" -o "/tmp/$node_archive"
+          echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  /tmp/$node_archive" | sha256sum -c
+          tar -xJf "/tmp/$node_archive" --strip-components=1 -C /usr/local
           npm install --global pnpm@11.28.12
           curl --fail --location --retry 3 https://sh.rustup.rs -o /tmp/install-rust.sh
-          sh /tmp/install-rust.sh -y --profile minimal --default-toolchain 1.100.0
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          sh /tmp/install-rust.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
+          for tool in cargo rustc rustup; do
+            ln -s "$CARGO_HOME/bin/$tool" "/usr/local/bin/$tool"
+          done
+          node --version
+          pnpm --version
+          rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: rocky98-openidea

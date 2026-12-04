@@ -173,7 +173,7 @@ jobs:
       - name: Install validation tools
         run: |
           dnf -y install epel-release
-          dnf -y install git tar binutils python3 shadow-utils procps-ng \
+          dnf -y install git tar binutils python3 openssl shadow-utils procps-ng \
             xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon bubblewrap \
             xdotool ImageMagick tesseract tesseract-langpack-eng
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

@@ -23,13 +23,15 @@ test -f "$appdir/usr/lib/libstdc++.so.6"
 test -f "$appdir/usr/lib/libgcc_s.so.1"
 
 python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$1/validation.txt"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+  -addext subjectAltName=IP:127.0.0.1 -keyout tls-key.pem -out tls-cert.pem >/dev/null 2>&1
 LD_LIBRARY_PATH="$appdir/usr/lib" \
 GIO_EXTRA_MODULES="$appdir/usr/lib/gio/modules" \
 XDG_DATA_DIRS="$appdir/usr/share:/usr/local/share:/usr/share" \
 LIBGL_DRIVERS_PATH="$appdir/usr/lib/dri" \
 __EGL_VENDOR_LIBRARY_DIRS="$appdir/usr/share/glvnd/egl_vendor.d" \
 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
-  python3 /validation/check-runtime.py https://github.com/robots.txt | tee -a "$1/validation.txt"
+  python3 /validation/check-runtime.py "$scratch/tls-cert.pem" "$scratch/tls-key.pem" | tee -a "$1/validation.txt"
 export OPENIDEA_VALIDATION_DIR="$1"
 export OPENIDEA_VALIDATION_ASSET="$asset"
 export XDG_RUNTIME_DIR="$scratch/runtime"

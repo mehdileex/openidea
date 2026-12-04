@@ -29,13 +29,15 @@ jobs:
           dnf -y --enablerepo=crb install \
             git tar xz patch findutils gcc gcc-c++ gcc-toolset-15-gcc-c++ \
             gcc-toolset-15-libatomic-devel cmake ninja-build bison flex gperf \
-            ruby rubygem-json perl python3 unifdef pkgconf-pkg-config which \
+            ruby rubygem-json perl python3 python3-pip unifdef pkgconf-pkg-config which \
+            libffi-devel pcre2-devel libmount-devel libselinux-devel gettext \
+            libnghttp2-devel libpsl-devel krb5-devel brotli-devel libzstd-devel glib-networking \
             bubblewrap xdg-dbus-proxy libseccomp-devel \
             gtk3-devel glib2-devel cairo-devel harfbuzz-devel libicu-devel \
-            libgcrypt-devel libsoup3-devel libtasn1-devel libjpeg-turbo-devel \
+            libgcrypt-devel libtasn1-devel libjpeg-turbo-devel \
             libepoxy-devel libxml2-devel libxslt-devel libpng-devel sqlite-devel \
             zlib-devel libwebp-devel at-spi2-core-devel libdrm-devel mesa-libgbm-devel \
-            libsecret-devel enchant2-devel hyphen-devel libwoff2-devel lcms2-devel \
+            libsecret-devel enchant2-devel hyphen-devel woff2-devel lcms2-devel \
             wayland-devel wayland-protocols-devel libXt-devel libxkbcommon-devel \
             gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -45,7 +47,7 @@ jobs:
         id: webkit-cache
         with:
           path: /opt/openidea-webkit
-          key: rocky98-webkit-${{ hashFiles('scripts/rocky/build-webkit.sh', 'scripts/rocky/*.patch') }}
+          key: rocky98-webkit-${{ hashFiles('scripts/rocky/build-webkit.sh', 'scripts/rocky/*.patch', 'scripts/rocky/relocate-webkit.py') }}
       - name: Compile WebKitGTK 4.1 on Rocky
         if: steps.webkit-cache.outputs.cache-hit != 'true'
         run: bash scripts/rocky/build-webkit.sh

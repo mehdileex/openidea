@@ -16,7 +16,14 @@ export WEBKIT_INJECTED_BUNDLE_PATH="$usr/lib/webkit2gtk-4.1/injected-bundle"
 export WEBKIT_FORCE_SANDBOX=1
 unset WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS
 
-if ! compgen -G '/dev/dri/renderD*' > /dev/null; then
+usable_gpu=false
+for device in /dev/dri/renderD*; do
+  if [[ -r "$device" && -w "$device" ]]; then
+    usable_gpu=true
+    break
+  fi
+done
+if [[ "$usable_gpu" == false || ${LIBGL_ALWAYS_SOFTWARE:-0} == 1 ]]; then
   export LIBGL_ALWAYS_SOFTWARE=1
   export GALLIUM_DRIVER=llvmpipe
   if [ -d "$usr/lib/dri" ]; then

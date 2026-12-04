@@ -23,6 +23,12 @@ test -f "$appdir/usr/lib/libstdc++.so.6"
 test -f "$appdir/usr/lib/libgcc_s.so.1"
 
 python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$1/validation.txt"
+LD_LIBRARY_PATH="$appdir/usr/lib" \
+GIO_EXTRA_MODULES="$appdir/usr/lib/gio/modules" \
+LIBGL_DRIVERS_PATH="$appdir/usr/lib/dri" \
+__EGL_VENDOR_LIBRARY_DIRS="$appdir/usr/share/glvnd/egl_vendor.d" \
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+  python3 /validation/check-runtime.py https://github.com/robots.txt | tee -a "$1/validation.txt"
 export OPENIDEA_VALIDATION_DIR="$1"
 export OPENIDEA_VALIDATION_ASSET="$asset"
 export XDG_RUNTIME_DIR="$scratch/runtime"

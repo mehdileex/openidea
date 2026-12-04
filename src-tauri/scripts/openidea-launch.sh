@@ -6,6 +6,9 @@ usr="$appdir/usr"
 export OPENIDEA_APPDIR="$appdir"
 export LD_LIBRARY_PATH="$usr/lib"
 export XDG_DATA_DIRS="$usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$usr/etc/fonts/fonts.conf}"
+export GDK_PIXBUF_MODULE_FILE="$usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+export GTK_PATH="$usr/lib/gtk-3.0"
 export GIO_EXTRA_MODULES="$usr/lib/gio/modules"
 export GST_PLUGIN_SYSTEM_PATH_1_0="$usr/lib/gstreamer-1.0"
 export GST_PLUGIN_SCANNER_1_0="$usr/libexec/gstreamer-1.0/gst-plugin-scanner"
@@ -18,6 +21,7 @@ if ! compgen -G '/dev/dri/renderD*' > /dev/null; then
   export GALLIUM_DRIVER=llvmpipe
   if [ -d "$usr/lib/dri" ]; then
     export LIBGL_DRIVERS_PATH="$usr/lib/dri"
+    export __EGL_VENDOR_LIBRARY_DIRS="$usr/share/glvnd/egl_vendor.d"
   fi
 fi
 

@@ -29,7 +29,7 @@ for process in WebKitWebProcess WebKitNetworkProcess; do
   sandboxed=0
   for pid in "${candidates[@]}"; do
     if grep -q '^Seccomp:[[:space:]]*2$' "/proc/$pid/status" && \
-       [[ "$(readlink "/proc/$pid/ns/pid")" != "$(readlink /proc/self/ns/pid)" ]]; then
+       awk '/^NSpid:/ { nested = NF > 2 } END { exit !nested }' "/proc/$pid/status"; then
       sandboxed=1
       ps -p "$pid" -o pid,ppid,rss,pcpu,comm | tee -a validation.txt
       break

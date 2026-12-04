@@ -11,11 +11,11 @@ permissions:
 
 concurrency:
   group: rocky-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   webkit:
-    if: github.repository == 'mehdileex/openidea'
+    if: github.repository == 'mehdileex/openidea' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     container:
@@ -74,7 +74,7 @@ jobs:
           dnf -y install epel-release
           dnf -y --enablerepo=crb install \
             git tar xz gzip file findutils binutils gcc gcc-c++ make cmake perl python3 jq \
-            pkgconf-pkg-config openssl-devel sqlite-devel gtk3-devel glib2-devel \
+            pkgconf-pkg-config openssl-devel sqlite-devel gtk3-devel glib2-devel gdk-pixbuf2-modules \
             libxdo-devel libappindicator-gtk3-devel librsvg2-devel patchelf \
             gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
             glib-networking mesa-dri-drivers mesa-libEGL mesa-libGL \
@@ -149,27 +149,45 @@ jobs:
 
   publish:
     if: github.repository == 'mehdileex/openidea' && github.ref_type == 'tag'
-    needs: validate
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: openidea-rocky98
-          path: release
-      - uses: actions/download-artifact@v4
-        with:
-          name: rocky98-evidence
-          path: evidence
-      - name: Publish validated AppImage and evidence
+      - name: Find successful Rocky validation for this commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$GITHUB_REF_NAME" = v0.1.57-rocky.1
-          (cd release && sha256sum -c *.sha256)
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rocky\.1$ ]]
+          run=$(gh api --method GET "repos/$GH_REPO/actions/workflows/release-rocky.yml/runs" \
+            -f branch=rocky-9.8 -f head_sha="$GITHUB_SHA" -f status=success -f event=push \
+            --jq '.workflow_runs[0].id // empty')
+          if [[ -z "$run" ]]; then
+            echo "::error::The tagged commit has no successful Rocky branch build and validation."
+            exit 1
+          fi
+          gh run download "$run" --name openidea-rocky98 --dir release
+          gh run download "$run" --name rocky98-evidence --dir evidence
+          echo "VALIDATED_RUN=$run" >> "$GITHUB_ENV"
+      - name: Publish the exact AppImage validated on the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          asset="openidea-${GITHUB_REF_NAME#v}-x86_64.AppImage"
+          (cd release && sha256sum -c "$asset.sha256")
+          cat > release-notes.md <<NOTES
+          Standalone x86_64 AppImage for Rocky Linux 9 and glibc 2.34.
+
+          \`\`\`sh
+          sha256sum -c $asset.sha256
+          chmod +x $asset
+          APPIMAGE_EXTRACT_AND_RUN=1 ./$asset
+          \`\`\`
+
+          [Rocky CI validation](https://github.com/$GH_REPO/actions/runs/$VALIDATED_RUN) exercised the welcome screen and New Project dialog with Xvfb, Mesa software rendering, and the WebKit sandbox enabled. Corporate VDI testing is pending. The host needs a graphical session and unprivileged user namespaces for the WebKit sandbox.
+          NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "OpenIDEA $GITHUB_REF_NAME" \
-            --notes 'Standalone x86_64 AppImage tested on Rocky Linux 9 in GitHub Actions with Xvfb, software rendering and the WebKit sandbox enabled. Corporate VDI validation is pending.' \
-            release/* evidence/screenshot.png evidence/validation.txt evidence/frontend.txt
+            --title "OpenIDEA $GITHUB_REF_NAME" --notes-file release-notes.md \
+            "release/$asset" "release/$asset.sha256" evidence/screenshot.png evidence/wizard.png evidence/validation.txt

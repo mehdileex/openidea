@@ -25,7 +25,8 @@ grep -qi 'open' frontend.txt
 echo "Welcome screen rendered in $(( $(date +%s%3N) - started )) ms" | tee -a validation.txt
 
 for process in WebKitWebProcess WebKitNetworkProcess; do
-  mapfile -t candidates < <(pgrep -f "/webkit2gtk-4.1/$process( |$)" || true)
+  # Linux truncates comm to 15 bytes; match the executable name instead of bwrap's arguments.
+  mapfile -t candidates < <(pgrep -x "${process:0:15}" || true)
   sandboxed=0
   for pid in "${candidates[@]}"; do
     if grep -q '^Seccomp:[[:space:]]*2$' "/proc/$pid/status" && \
@@ -35,7 +36,14 @@ for process in WebKitWebProcess WebKitNetworkProcess; do
       break
     fi
   done
-  [[ "$sandboxed" == 1 ]] || { echo "No sandboxed $process found"; exit 1; }
+  if [[ "$sandboxed" != 1 ]]; then
+    echo "No sandboxed $process found"
+    ps -eo pid,ppid,comm,args | awk '$3 ~ /^(WebKit|bwrap)/ {print}'
+    for pid in "${candidates[@]}"; do
+      awk '/^(Name|NSpid|NoNewPrivs|Seccomp|Seccomp_filters):/' "/proc/$pid/status" || true
+    done
+    exit 1
+  fi
 done
 # Click the frontend's New Project button and verify the wizard content appears.
 tesseract screenshot.png stdout tsv 2>/dev/null > welcome.tsv

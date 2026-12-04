@@ -9,10 +9,20 @@ export CARGO_TARGET_DIR="$root/target"
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Lnative=$prefix/lib -C link-arg=-Wl,-rpath-link,$prefix/lib"
 export LD_LIBRARY_PATH="$prefix/lib"
 
-config=src-tauri/tauri.rocky.conf.json
-pnpm install --frozen-lockfile
-pnpm exec tauri build --ci --no-bundle --config "$config"
-pnpm exec tauri bundle --bundles deb --config "$config"
+case "${1:-}" in
+  compile)
+    config=src-tauri/tauri.rocky.conf.json
+    pnpm install --frozen-lockfile
+    pnpm exec tauri build --ci --no-bundle --config "$config"
+    pnpm exec tauri bundle --bundles deb --config "$config"
+    exit
+    ;;
+  package) ;;
+  *)
+    echo "Usage: $0 {compile|package}" >&2
+    exit 2
+    ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

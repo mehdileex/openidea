@@ -91,7 +91,7 @@ jobs:
           dnf -y --enablerepo=crb install \
             git tar xz gzip file findutils binutils gcc gcc-c++ make cmake perl python3 jq \
             pkgconf-pkg-config openssl-devel sqlite-devel gtk3-devel glib2-devel gdk-pixbuf2-modules \
-            libpsl-devel libzstd-devel krb5-devel libnghttp2-devel brotli-devel \
+            libatomic libpsl-devel libzstd-devel krb5-devel libnghttp2-devel brotli-devel \
             libffi-devel pcre2-devel libmount-devel libselinux-devel expat-devel \
             libgcrypt-devel libtasn1-devel libjpeg-turbo-devel libepoxy-devel libxml2-devel \
             libxslt-devel libpng-devel libwebp-devel libicu-devel libsecret-devel \
@@ -125,12 +125,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: webkit-rocky98
-      - name: Build and package OpenIDEA
+      - name: Check installed WebKit build metadata
         run: |
           tar -C /opt -xzf webkit-rocky98.tar.gz
           PKG_CONFIG_PATH=/opt/openidea-webkit/lib/pkgconfig \
             pkg-config --libs --cflags webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0
-          bash scripts/rocky/build.sh
+      - name: Key the compiled application independently of packaging
+        id: application
+        run: |
+          fingerprint=$(git ls-tree -r HEAD | awk -F '\t' '
+            $2 !~ /^(scripts\/rocky\/|\.github\/workflows\/|src-tauri\/scripts\/openidea-launch\.sh$)/ {print}
+          ' | sha256sum | cut -d ' ' -f 1)
+          engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py | sha256sum | cut -d ' ' -f 1)
+          echo "key=rocky98-application-1-$fingerprint-$engine" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: application-cache
+        with:
+          path: target/release/bundle/deb
+          key: ${{ steps.application.outputs.key }}
+      - name: Compile OpenIDEA and stage Tauri resources
+        if: steps.application-cache.outputs.cache-hit != 'true'
+        run: bash scripts/rocky/build.sh compile
+      - uses: actions/cache/save@v4
+        if: steps.application-cache.outputs.cache-hit != 'true'
+        with:
+          path: target/release/bundle/deb
+          key: ${{ steps.application.outputs.key }}
+      - name: Package the OpenIDEA AppImage
+        run: bash scripts/rocky/build.sh package
       - uses: actions/upload-artifact@v4
         with:
           name: openidea-rocky98

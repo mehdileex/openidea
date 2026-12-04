@@ -249,7 +249,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 ./$asset
           \`\`\`
 
-          [Rocky CI validation](https://github.com/$GH_REPO/actions/runs/$VALIDATED_RUN) exercised the welcome screen and New Project dialog with Xvfb, Mesa software rendering, and the WebKit sandbox enabled. Corporate VDI testing is pending. The host needs a graphical session and unprivileged user namespaces for the WebKit sandbox.
+          [Rocky CI validation](https://github.com/$GH_REPO/actions/runs/$VALIDATED_RUN) exercised the welcome screen and New Project dialog with Xvfb, Mesa software rendering, and WebKit’s web-content sandbox enabled. WebKitGTK’s network process uses its upstream policy. Corporate VDI testing is pending. The host needs a graphical session and unprivileged user namespaces for the WebKit sandbox.
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "OpenIDEA $GITHUB_REF_NAME" --notes-file release-notes.md \

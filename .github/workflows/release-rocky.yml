@@ -91,6 +91,10 @@ jobs:
           curl --fail --location --retry 3 https://sh.rustup.rs -o /tmp/install-rust.sh
           sh /tmp/install-rust.sh -y --profile minimal --default-toolchain 1.100.0
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: rocky98-openidea
+          cache-on-failure: true
       - uses: actions/download-artifact@v4
         with:
           name: webkit-rocky98

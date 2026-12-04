@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+cd "${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
 root=$PWD
 prefix=/opt/openidea-webkit
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"

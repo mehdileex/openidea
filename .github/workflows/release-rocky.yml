@@ -133,10 +133,10 @@ jobs:
       - name: Key the compiled application independently of packaging
         id: application
         run: |
-          fingerprint=$(git ls-tree -r HEAD | awk -F '\t' '
+          fingerprint=$(git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -r HEAD | awk -F '\t' '
             $2 !~ /^(scripts\/rocky\/|\.github\/workflows\/|src-tauri\/scripts\/openidea-launch\.sh$)/ {print}
           ' | sha256sum | cut -d ' ' -f 1)
-          engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py | sha256sum | cut -d ' ' -f 1)
+          engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py scripts/rocky/icu-67.patch | sha256sum | cut -d ' ' -f 1)
           echo "key=rocky98-application-1-$fingerprint-$engine" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: application-cache

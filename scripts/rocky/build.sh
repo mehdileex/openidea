@@ -1,157 +1,89 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-###############################################################################
-# build.sh
-# Two-phase Rocky 9.8 / glibc 2.34 AppImage build for OpenIDEA.
-#
-# Phase 1:  Tauri build --no-bundle  (without LD_LIBRARY_PATH so cargo does
-#           not expose conda libs to the Rust linker).
-# Phase 2:  Final bundle with LD_LIBRARY_PATH=/opt/conda/lib so
-#           linuxdeploy resolves conda libs without exposing them to cargo.
-#
-# Prerequisites (inside the GitHub Actions Rocky 9.8 container):
-#   - micromamba / /opt/conda activated
-#   - conda env "rocky98" with webkit2gtk, bubblewrap, xdg-dbus-proxy, etc.
-#   - dnf install git tar gzip xz curl ca-certificates file findutils
-#     which zstd gcc gcc-c++ make cmake perl pkgconf-pkg-config
-#     openssl-devel sqlite-devel jq
-#   - node 22, pnpm 11, Rust 1.100.0
-#   - Rocky 9.8 packages: xorg-x11-server-Xvfb, xorg-x11-xauth,
-#     mesa-libGL, mesa-libEGL, mesa-dri-drivers, libglvnd-egl,
-#     libglvnd-gles, bubblewrap, dbus, fontconfig, dejavu-sans-fonts
-###############################################################################
+cd "$(git rev-parse --show-toplevel)"
+root=$PWD
+prefix=/opt/openidea-webkit
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+export CARGO_TARGET_DIR="$root/target"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-rpath-link,$prefix/lib"
+export LD_LIBRARY_PATH="$prefix/lib"
 
-set -euo pipefail
-
-# --- Environment ---
-WORKDIR="$(pwd)"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-
-# Conda environment
-CONDA_PREFIX="${CONDA_PREFIX:-/opt/conda}"
-export PATH="${CONDA_PREFIX}/bin:$PATH"
-micromamba activate rocky98 2>/dev/null || source "${CONDA_PREFIX}/etc/profile.d/conda.sh" && conda activate rocky98
-
-echo "=== OpenIDEA Rocky 9.8 AppImage Build ==="
-echo "Workdir: $WORKDIR"
-echo "Conda env: $(micromamba env list 2>/dev/null | grep 'rocky98' || echo 'not found')"
-echo ""
-
-# --------------------------------------------------------------
-# Phase 1: Tauri build --no-bundle  (no LD_LIBRARY_PATH)
-# --------------------------------------------------------------
-echo "--- Phase 1: Tauri build --no-bundle ---"
-
-# Ensure we are in the repo root
-cd "$REPO_ROOT"
-
-# Install Node/pnpm if not present
-if ! command -v pnpm &>/dev/null; then
-  echo "Installing pnpm..."
-  npm install -g pnpm@11.28.12 2>/dev/null || \
-  curl -fsSL https://registry.npmjs.org/pnpm/-/pnpm-11.28.12.tgz | tar xz -C /usr/local/bin pnpm
-fi
-
-# Install Node 22 if needed (mise pins it but we ensure it)
-if ! command -v node &>/dev/null || node --version | grep -qv '^v22\.'; then
-  echo "Ensuring Node 22..."
-  # mise already provides this; skip if already correct
-  nvm install 22 2>/dev/null || true
-fi
-
-# Install Rust toolchain if needed (mise pins 1.100.0)
-if ! command -v cargo &>/dev/null || cargo --version | grep -qv '1\.100\.'; then
-  echo "Ensuring Rust 1.100.0..."
-  # mise already provides this; skip if already correct
-  rustup default 1.100.0 2>/dev/null || true
-fi
-
-# Install frontend dependencies
-echo "Running pnpm install..."
+config=src-tauri/tauri.rocky.conf.json
 pnpm install --frozen-lockfile
+pnpm exec tauri build --ci --no-bundle --config "$config"
+pnpm exec tauri bundle --bundles deb --config "$config"
 
-# Run tauri build --no-bundle without exposing LD_LIBRARY_PATH to cargo
-# The GTK plugin will set LD_GTK_LIBRARY_PATH internally; we avoid
-# polluting the cargo environment so it doesn't mis-copy conda modules.
-echo "Running: pnpm exec tauri build --no-bundle --config src-tauri/tauri.rocky.conf.json"
-pnpm exec tauri build --no-bundle --config src-tauri/tauri.rocky.conf.json \
-  || { echo "Phase 1 FAILED"; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+appdir="$work/OpenIDEA.AppDir"
+usr="$appdir/usr"
+mkdir -p "$usr"
+debs=("$CARGO_TARGET_DIR"/release/bundle/deb/*.deb)
+[[ ${#debs[@]} == 1 && -f "${debs[0]}" ]]
+data=$(ar t "${debs[0]}" | awk '/^data\.tar(\.|$)/ {print}')
+[[ -n "$data" ]]
+ar p "${debs[0]}" "$data" | tar -xf - -C "$appdir"
 
-echo "Phase 1 complete."
-echo ""
+install -m755 src-tauri/scripts/openidea-launch.sh "$appdir/AppRun"
+install -m644 scripts/rocky/openidea.desktop "$appdir/openidea.desktop"
+install -m644 src-tauri/icons/128x128.png "$appdir/openidea.png"
+ln -sf openidea.png "$appdir/.DirIcon"
 
-# --------------------------------------------------------------
-# Phase 2: Final bundle with LD_LIBRARY_PATH=/opt/conda/lib
-# --------------------------------------------------------------
-echo "--- Phase 2: Tauri build (AppImage) with LD_LIBRARY_PATH=/opt/conda/lib ---"
+install -d "$usr/lib" "$usr/libexec" "$usr/lib/gio/modules" "$usr/lib/dri" \
+  "$usr/lib/gstreamer-1.0" "$usr/libexec/gstreamer-1.0" "$usr/share/glib-2.0"
+cp -a "$prefix/libexec/webkit2gtk-4.1" "$usr/libexec/"
+cp -a "$prefix/lib/webkit2gtk-4.1" "$usr/lib/"
+cp -a /usr/lib64/gio/modules/*.so "$usr/lib/gio/modules/"
+cp -a /usr/lib64/gstreamer-1.0/*.so "$usr/lib/gstreamer-1.0/"
+cp -L /usr/lib64/dri/swrast_dri.so "$usr/lib/dri/"
+cp /usr/libexec/gstreamer-1.0/gst-plugin-scanner "$usr/libexec/gstreamer-1.0/"
+cp /usr/bin/{bwrap,xdg-dbus-proxy} "$usr/bin/"
+cp -a /usr/share/{fontconfig,fonts,icons} "$usr/share/"
+cp -a /usr/share/glib-2.0/schemas "$usr/share/glib-2.0/"
+glib-compile-schemas "$usr/share/glib-2.0/schemas"
 
-# Patch WebKit shared libraries before the final bundle so that
-# ././... relative paths work when the AppImage extracts them.
-echo "Patching WebKit shared libraries to ././... paths ..."
-python3 "${SCRIPT_DIR}/patch-webkit.py" \
-  "/opt/conda/lib" "/opt/conda/libexec/webkit2gtk-4.1" \
-  "/opt/conda/lib/webkit2gtk-4.1/injected-bundle" || \
-  { echo "Phase 2 library patch FAILED"; exit 1; }
+download() {
+  local path=$1 url=$2 checksum=$3
+  curl --fail --location --retry 3 -o "$path" "$url"
+  echo "$checksum  $path" | sha256sum --check
+}
+download "$work/linuxdeploy" \
+  https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage \
+  36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62
+download "$work/appimagetool" \
+  https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+  ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+download "$work/runtime" \
+  https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 \
+  617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+chmod +x "$work/linuxdeploy" "$work/appimagetool"
 
-# Run tauri build --bundles appimage with LD_LIBRARY_PATH set so that
-# linuxdeploy can find conda libs without exposing them to the cargo binary.
-export LD_LIBRARY_PATH="/opt/conda/lib"
-export LD_GTK_LIBRARY_PATH="/opt/conda/lib"
-
-echo "Running: pnpm exec tauri build --bundles appimage --config src-tauri/tauri.rocky.conf.json"
-pnpm exec tauri build --bundles appimage --config src-tauri/tauri.rocky.conf.json \
-  || { echo "Phase 2 FAILED"; exit 1; }
-
-echo "Phase 2 complete."
-
-# --------------------------------------------------------------
-# Post-build: Stage artifact and checksums into dist/
-# --------------------------------------------------------------
-echo "--- Staging artifact and checksums ---"
-
-# The AppImage should be at dist/openidea-0.1.57-x86_64.AppImage
-APPImage="dist/openidea-0.1.57-x86_64.AppImage"
-if [ ! -f "$APPImage" ]; then
-  # Try find it
-  APPImage=$(find dist -name "*.AppImage" -type f | head -1)
-fi
-
-if [ -f "$APPImage" ]; then
-  echo "AppImage found: $APPImage"
-
-  # Compute SHA256 checksum
-  sha256sum "$APPImage" > "${APPImage}.sha256"
-  echo "Checksum: ${APPImage}.sha256"
-
-  # Verify the AppImage can extract (basic validation)
-  echo "Validating AppImage structure..."
-  mkdir -p /tmp/appimage-test
-  cd /tmp/appimage-test
-  if "$APPImage" --appimage-extract 2>&1 | grep -q "AppDir"; then
-    echo "  [ok] AppImage extracted successfully"
-    # Quick check: verify GLIBC symbols are <= 2.34
-    GLIBC_OK=$(ldd "$APPImage" 2>/dev/null | grep "libc.so.6" || true)
-    echo "  [info] $GLIBC_OK"
-  else
-    echo "  [warn] AppImage extraction output unclear, but file exists"
+args=(--appdir "$appdir" --executable "$usr/bin/openidea")
+while IFS= read -r -d '' path; do
+  if readelf -h "$path" >/dev/null 2>&1; then
+    args+=(--library "$path")
   fi
-  cd "$WORKDIR"
+done < <(find "$usr/lib" "$usr/libexec" "$usr/bin" -type f -print0)
+for path in /usr/lib64/lib{GLX_mesa,EGL_mesa,GLX,EGL,GLESv2}.so.0 /usr/lib64/libGLESv2.so.2; do
+  [[ ! -f "$path" ]] || args+=(--library "$path")
+done
+APPIMAGE_EXTRACT_AND_RUN=1 "$work/linuxdeploy" "${args[@]}"
 
-  # Copy to final staging location (scripts/rocky outputs)
-  mkdir -p "${SCRIPT_DIR}/../release"
-  cp "$APPImage" "${SCRIPT_DIR}/../release/openidea-0.1.57-rocky.1.AppImage"
-  cp "${APPImage}.sha256" "${SCRIPT_DIR}/../release/openidea-0.1.57-rocky.1.AppImage.sha256"
+# linuxdeploy assumes the system can supply these. Ship the Rocky-built pair
+# explicitly and let the loader in the validation job check all version needs.
+cp -L /usr/lib64/libstdc++.so.6 /usr/lib64/libgcc_s.so.1 "$usr/lib/"
+test -x "$appdir/AppRun"
 
-  echo "Staged to ${SCRIPT_DIR}/../release/"
-else
-  echo "  [warn] No AppImage found in dist/; skipping staging"
+output="$root/scripts/release"
+mkdir -p "$output"
+app_version=$(jq -er .version src-tauri/tauri.conf.json)
+asset="openidea-$app_version-rocky.1-x86_64.AppImage"
+if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+  [[ ${GITHUB_REF_NAME:-} == "v$app_version-rocky."* ]]
+  asset="openidea-${GITHUB_REF_NAME#v}-x86_64.AppImage"
 fi
-
-echo ""
-echo "=== Build complete ==="
-echo "Artifact: dist/openidea-0.1.57-x86_64.AppImage"
-echo "Checksum: dist/openidea-0.1.57-x86_64.AppImage.sha256"
-echo "Staged:   ${SCRIPT_DIR}/../release/"
-echo "Remember to publish the GitHub release with tag v0.1.57-rocky.1"
+env -u LD_LIBRARY_PATH APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
+  "$work/appimagetool" --runtime-file "$work/runtime" "$appdir" "$output/$asset"
+cd "$output"
+sha256sum "$asset" > "$asset.sha256"

@@ -27,6 +27,7 @@ meson-env/bin/pip install --disable-pip-version-check meson==1.8.5
 meson="$work/meson-env/bin/meson"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export LD_LIBRARY_PATH="$prefix/lib"
+export GIO_EXTRA_MODULES=/usr/lib64/gio/modules
 
 "$meson" setup glib-build glib-2.86.5 --prefix="$prefix" --libdir=lib --wrap-mode=nofallback \
   --buildtype=release -Dtests=false -Dintrospection=disabled -Dsysprof=disabled

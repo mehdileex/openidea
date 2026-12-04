@@ -1,5 +1,5 @@
 [Desktop Entry]
-Exec=openidea-launch
+Exec=openidea
 StartupWMClass=openidea
 Name=OpenIDEA
 Comment=An open-source IDE inspired by IntelliJ IDEA

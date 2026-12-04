@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$1"
+asset=$(find "$PWD" -maxdepth 1 -type f -name '*.AppImage' -print)
+test -f "$asset"
+sha256sum -c "$(basename "$asset").sha256"
+chmod +x "$asset"
+test ! -e /opt/conda
+test ! -e /opt/openidea-webkit
+test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.34'
+cat /etc/rocky-release | tee validation.txt
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+"$asset" --appimage-extract > extract.log
+appdir="$scratch/squashfs-root"
+test -x "$appdir/AppRun"
+test -x "$appdir/usr/libexec/webkit2gtk-4.1/WebKitWebProcess"
+test -x "$appdir/usr/libexec/webkit2gtk-4.1/WebKitNetworkProcess"
+test -f "$appdir/usr/lib/libstdc++.so.6"
+test -f "$appdir/usr/lib/libgcc_s.so.1"
+
+python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$1/validation.txt"
+export OPENIDEA_VALIDATION_DIR="$1"
+export OPENIDEA_VALIDATION_ASSET="$asset"
+export XDG_RUNTIME_DIR="$scratch/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+export LC_ALL=C.UTF-8 DISPLAY= GDK_BACKEND=x11 GTK_MODULES=gail:atk-bridge
+export APPIMAGE_EXTRACT_AND_RUN=1 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+
+# Test nesting before starting WebKit, which may skip its sandbox in unsupported containers.
+"$appdir/usr/bin/bwrap" --ro-bind / / --proc /proc --dev /dev --unshare-all true
+dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
+  bash /validation/validate-ui.sh

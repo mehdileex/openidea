@@ -6,7 +6,7 @@ root=$PWD
 prefix=/opt/openidea-webkit
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export CARGO_TARGET_DIR="$root/target"
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-rpath-link,$prefix/lib"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Lnative=$prefix/lib -C link-arg=-Wl,-rpath-link,$prefix/lib"
 export LD_LIBRARY_PATH="$prefix/lib"
 
 config=src-tauri/tauri.rocky.conf.json

@@ -65,7 +65,7 @@ cmake -S . -B build -G Ninja \
 # GTK and other system .pc files can add /usr/lib64 before GLib's prefix.
 # Make each CMake pkg-config imported target use the same GLib ABI.
 mapfile -t glib_overrides < <(sed -nE \
-  "s#^(pkgcfg_lib_[^:]+_(glib|gio|gobject|gmodule|gthread)-2\.0):FILEPATH=/(usr/)?lib64/(lib[^/]+\.so)$#-D\1:FILEPATH=$prefix/lib/\4#p" \
+  's#^(pkgcfg_lib_[^:]+_(glib|gio|gobject|gmodule|gthread)-2\.0):FILEPATH=/(usr/)?lib64/(lib[^/]+\.so)$#-D\1:FILEPATH='"$prefix"'/lib/\4#p' \
   build/CMakeCache.txt)
 if (( ${#glib_overrides[@]} )); then
   cmake -S . -B build "${glib_overrides[@]}"

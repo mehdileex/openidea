@@ -163,7 +163,8 @@ jobs:
 
   validate:
     needs: build
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04's runner kernel restricts nested user namespace networking.
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     container:
       image: quay.io/rockylinux/rockylinux:9.8
@@ -190,7 +191,12 @@ jobs:
           cp -a scripts/rocky /validation
           useradd --create-home rocky-test
           chown -R rocky-test:rocky-test /validation-output
-          runuser -u rocky-test -- bash /validation/validate.sh /validation-output
+          if ! runuser -u rocky-test -- bash /validation/validate.sh /validation-output; then
+            if [[ -f /validation-output/startup.log ]]; then
+              tail -100 /validation-output/startup.log
+            fi
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -47,14 +47,33 @@ python3 "$script_dir/relocate-webkit.py"
 set +u
 source /opt/rh/gcc-toolset-15/enable
 set -u
+export CCACHE_BASEDIR="$work"
+export CCACHE_NOHASHDIR=true
+export CCACHE_MAXSIZE=3G
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_JOB_POOLS=link=1 -DCMAKE_JOB_POOL_LINK=link \
+  -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$prefix/lib" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath-link,$prefix/lib" \
   -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$prefix" -DPORT=GTK -DUSE_GTK4=OFF \
   -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
   -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_GAMEPAD=OFF \
   -DUSE_AVIF=OFF -DUSE_JPEGXL=OFF -DUSE_GSTREAMER_TRANSCODER=OFF \
   -DUSE_LIBBACKTRACE=OFF -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF
-cmake --build build --parallel "${WEBKIT_BUILD_JOBS:-2}"
+# GTK and other system .pc files can add /usr/lib64 before GLib's prefix.
+# Make each CMake pkg-config imported target use the same GLib ABI.
+mapfile -t glib_overrides < <(sed -nE \
+  "s#^(pkgcfg_lib_[^:]+_(glib|gio|gobject|gmodule|gthread)-2\.0):FILEPATH=/(usr/)?lib64/(lib[^/]+\.so)$#-D\1:FILEPATH=$prefix/lib/\4#p" \
+  build/CMakeCache.txt)
+if (( ${#glib_overrides[@]} )); then
+  cmake -S . -B build "${glib_overrides[@]}"
+fi
+if grep -Eq '/(usr/)?lib64/lib(glib|gio|gobject|gmodule|gthread)-2\.0\.so' build/build.ninja; then
+  echo "WebKit's link graph still contains system GLib libraries." >&2
+  exit 1
+fi
+cmake --build build --parallel "${WEBKIT_BUILD_JOBS:-4}"
 cmake --install build --strip
 PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --exact-version "$version" webkit2gtk-4.1

@@ -26,6 +26,7 @@ jobs:
     steps:
       - name: Install native WebKit build dependencies
         run: |
+          dnf -y install epel-release
           dnf -y --enablerepo=crb install \
             git tar xz patch findutils gcc gcc-c++ gcc-toolset-15-gcc-c++ \
             gcc-toolset-15-libatomic-devel cmake ninja-build bison flex gperf \
@@ -34,7 +35,7 @@ jobs:
             libnghttp2-devel libpsl-devel krb5-devel brotli-devel libzstd-devel glib-networking \
             bubblewrap xdg-dbus-proxy libseccomp-devel \
             gtk3-devel glib2-devel cairo-devel harfbuzz-devel libicu-devel \
-            libgcrypt-devel libtasn1-devel libjpeg-turbo-devel \
+            ccache libgcrypt-devel libtasn1-devel libjpeg-turbo-devel \
             libepoxy-devel libxml2-devel libxslt-devel libpng-devel sqlite-devel \
             zlib-devel libwebp-devel at-spi2-core-devel libdrm-devel mesa-libgbm-devel \
             libsecret-devel enchant2-devel hyphen-devel woff2-devel lcms2-devel \
@@ -48,9 +49,21 @@ jobs:
         with:
           path: /opt/openidea-webkit
           key: rocky98-webkit-${{ hashFiles('scripts/rocky/build-webkit.sh', 'scripts/rocky/*.patch', 'scripts/rocky/relocate-webkit.py') }}
+      - uses: actions/cache/restore@v4
+        if: steps.webkit-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/ccache
+          key: rocky98-webkit-objects-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rocky98-webkit-objects-${{ runner.arch }}-
       - name: Compile WebKitGTK 4.1 on Rocky
+        id: compile-webkit
         if: steps.webkit-cache.outputs.cache-hit != 'true'
         run: bash scripts/rocky/build-webkit.sh
+      - uses: actions/cache/save@v4
+        if: always() && steps.compile-webkit.outcome != 'skipped'
+        with:
+          path: ~/.cache/ccache
+          key: rocky98-webkit-objects-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Archive WebKitGTK for packaging
         run: tar -C /opt -czf webkit-rocky98.tar.gz openidea-webkit
       - uses: actions/upload-artifact@v4

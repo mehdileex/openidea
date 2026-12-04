@@ -30,7 +30,7 @@ jobs:
             git tar xz patch findutils gcc gcc-c++ gcc-toolset-15-gcc-c++ \
             gcc-toolset-15-libatomic-devel cmake ninja-build bison flex gperf \
             ruby rubygem-json perl python3 python3-pip unifdef pkgconf-pkg-config which \
-            libffi-devel pcre2-devel libmount-devel libselinux-devel gettext \
+            libffi-devel expat-devel pcre2-devel libmount-devel libselinux-devel gettext \
             libnghttp2-devel libpsl-devel krb5-devel brotli-devel libzstd-devel glib-networking \
             bubblewrap xdg-dbus-proxy libseccomp-devel \
             gtk3-devel glib2-devel cairo-devel harfbuzz-devel libicu-devel \

@@ -1,0 +1,58 @@
+{
+  "active": true,
+  "targets": "all",
+  "createUpdaterArtifacts": false,
+  "updater": {
+    "pubkey": "",
+    "endpoints": []
+  },
+  "bundleMediaFramework": false,
+  "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+  "category": "DeveloperTool",
+  "copyright": "Copyright © 2026 OpenIDEA contributors",
+  "license": "Apache-2.0",
+  "shortDescription": "An open-source IDE inspired by IntelliJ IDEA",
+  "longDescription": "OpenIDEA is an open-source IDE inspired by IntelliJ IDEA. Not affiliated with JetBrains.",
+  "macOS": {
+    "entitlements": "./Entitlements.plist",
+    "minimumSystemVersion": "11.0"
+  },
+  "debianTemplate": "../scripts/rocky/openidea.desktop",
+  "linux": {
+    "channel": "stable",
+    "gtk": {
+      "themes": ["Adwaita"],
+      "icons": ["Adwaita"],
+      "fontconfig": "sans-serif"
+    }
+  },
+  "files": {
+    "customFiles": [
+      {
+        "src": "usr/bin/openidea-launch",
+        "dst": "usr/bin/openidea-launch",
+        "copyBefore": true
+      },
+      {
+        "src": "usr/bin/bwrap",
+        "dst": "usr/bin/bwrap",
+        "copyBefore": true
+      },
+      {
+        "src": "usr/bin/xdg-dbus-proxy",
+        "dst": "usr/bin/xdg-dbus-proxy",
+        "copyBefore": true
+      },
+      {
+        "src": "usr/lib/libstdc++.so.6",
+        "dst": "usr/lib/libstdc++.so.6",
+        "excludeFromAppimage": true
+      },
+      {
+        "src": "usr/lib/libgcc_s.so.1",
+        "dst": "usr/lib/libgcc_s.so.1",
+        "excludeFromAppimage": true
+      }
+    ]
+  }
+}

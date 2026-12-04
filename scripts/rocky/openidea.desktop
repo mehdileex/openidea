@@ -1,0 +1,10 @@
+[Desktop Entry]
+Exec=openidea-launch
+StartupWMClass=openidea
+Name=OpenIDEA
+Comment=An open-source IDE inspired by IntelliJ IDEA
+Type=Application
+Categories=Development;IDE;
+Terminal=false
+Icon=openidea
+X-AppImage-Comment=OpenIDEA custom Rocky 9.8 build

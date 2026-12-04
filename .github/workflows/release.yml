@@ -41,6 +41,11 @@ jobs:
         with: { ref: "${{ env.TAG }}" }
       - name: Tag matches app version
         run: |
+          # Skip -rocky. tags: these are custom Rocky 9.8 builds, not upstream releases
+          if [[ "$TAG" == *-rocky.* ]]; then
+            echo "::notice::Skipping -rocky. tag $TAG (custom build, not upstream release)"
+            exit 0
+          fi
           app="v$(jq -r .version src-tauri/tauri.conf.json)"
           if [ "$app" != "$TAG" ]; then
             echo "::error::tag $TAG does not match tauri.conf.json version $app"

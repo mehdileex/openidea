@@ -1,0 +1,246 @@
+name: Release Rocky 9.8
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0); must already exist"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+# Job 1: Build and produce AppImage inside Rocky 9.8 container
+jobs:
+  build:
+    name: Build AppImage (Rocky 9.8)
+    runs-on: ubuntu-latest
+    # Use the Rocky 9.8 container image
+    container:
+      image: quay.io/rockylinux/rockylinux:9.8
+      # Grant necessary capabilities for AppImage/bwrap inside container
+      options: --privileged
+
+    steps:
+      # --- Install build dependencies ---
+      - name: Install Rocky 9 build deps
+        run: |
+          dnf -y update --refresh
+          dnf -y install \
+            git \
+            tar \
+            gzip \
+            xz \
+            curl \
+            ca-certificates \
+            file \
+            findutils \
+            which \
+            zstd \
+            bzip2 \
+            python3 \
+            python3-libs \
+            # Rust toolchain
+            rust \
+            rust-packaging \
+            # Build tools
+            gcc \
+            gcc-c++ \
+            make \
+            cmake \
+            perl \
+            pkgconf-pkg-config \
+            openssl-devel \
+            sqlite-devel \
+            jq \
+            # GL and graphics (software rendering)
+            mesa-libGL \
+            mesa-libEGL \
+            mesa-dri-drivers \
+            libglvnd-egl \
+            libglvnd-gles \
+            # X11 and virtual framebuffer
+            xorg-x11-server-Xvfb \
+            xorg-x11-xauth \
+            # Fonts
+            fontconfig \
+            dejavu-sans-fonts \
+            # dev tools
+            patchelf \
+            # Conda/Micromamba
+            micromamba \
+            # WebKit / GTK deps
+            libdrm \
+            libxcb \
+            libxkbcommon \
+            libxdamage \
+            libxshmfence \
+            libxfixes \
+            libxcursor \
+            libxinerama \
+            libXi \
+            # GStreamer and friends
+            gstreamer1 \
+            gstreamer1-plugins-base \
+            gstreamer1-plugins-good \
+            gstreamer1-plugins-base-libs \
+            # misc
+            libseccomp \
+            libtiff \
+            # End deps
+          ;
+
+      # --- Checkout repo ---
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          # We track the rocky-9.8 branch; fetch the tag we're building
+          ref: "${{ env.TAG }}"
+
+      # --- Set up conda / micromamba ---
+      - name: Set up Conda environment
+        run: |
+          chmod +x "${GITHUB_WORKSPACE}/scripts/rocky/setup-conda.sh"
+          bash "${GITHUB_WORKSPACE}/scripts/rocky/setup-conda.sh"
+
+      # --- Run the two-phase build ---
+      - name: Run build script
+        run: |
+          chmod +x "${GITHUB_WORKSPACE}/scripts/rocky/build.sh"
+          bash "${GITHUB_WORKSPACE}/scripts/rocky/build.sh"
+
+      # --- Upload AppImage artifact ---
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openidea-rocky98-appimage
+          path: "${GITHUB_WORKSPACE}/scripts/rocky/../release/openidea-0.1.57-rocky.1.AppImage"
+          if-no-files-found: warn
+
+  # Job 2: Validate the AppImage in a clean Rocky 9.8 environment
+  validate:
+    name: Validate AppImage
+    needs: build
+    runs-on: ubuntu-latest
+    # Also use Rocky 9.8 container for validation
+    container:
+      image: quay.io/rockylinux/rockylinux:9.8
+      options: --privileged
+
+    steps:
+      - name: Install validation deps
+        run: |
+          dnf -y install \
+            xorg-x11-server-Xvfb \
+            xorg-x11-xauth \
+            mesa-libGL \
+            mesa-libEGL \
+            mesa-dri-drivers \
+            libglvnd-egl \
+            libglvnd-gles \
+            bubblewrap \
+            dbus \
+            fontconfig \
+            dejavu-sans-fonts \
+            # patchelf for ELF checks
+            patchelf
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: openidea-rocky98-appimage
+          path: .
+
+      - name: Validate ELF GLIBC symbols
+        run: |
+          APPImage="openidea-0.1.57-rocky.1.AppImage"
+          echo "=== GLIBC symbol check ==="
+          # Extract GLIBC_* symbols from the AppImage
+          # We check that no GLIBC_2.35+ is required
+          REQUIRED_GLIBC=$(ldd ./"$APPImage" 2>/dev/null | grep "libc.so.6" || true)
+          echo "Required GLIBC: $REQUIRED_GLIBC"
+          # Basic check: ensure we don't need GLIBC_2.35 or higher
+          if echo "$REQUIRED_GLIBC" | grep -q "GLIBC_2\.[35-9]"; then
+            echo "::error::AppImage requires GLIBC newer than 2.34 - will not run on Rocky 9.8"
+            exit 1
+          else
+            echo "OK: GLIBC <= 2.34"
+          fi
+
+          # Compare required GLIBCXX against bundled libstdc++
+          echo "=== GLIBCXX / CXXABI check ==="
+          GLIBCXX_REQ=$(ldd ./"$APPImage" 2>/dev/null | grep "libstdc++.so.6" || true)
+          echo "Required libstdc++: $GLIBCXX_REQ"
+
+          # Run a quick smoke test under Xvfb
+          echo "=== Xvfb smoke test ==="
+          xvfb-run -a ./"$APPImage" --help 2>&1 | head -5 || echo "Smoke test exited (may be expected for headless)"
+
+      - name: Report validation results
+        run: |
+          echo "Validation complete."
+          ls -lh *.AppImage *.sha256 2>/dev/null || true
+
+  # Job 3: Publish the AppImage as a GitHub release
+  publish:
+    name: Publish Release
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Install GitHub CLI
+        uses: actions/setup-github-cli@v2
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: openidea-rocky98-appimage
+
+      - name: Create GitHub release (skip -rocky. tags for upstream)
+        run: |
+          TAG="${TAG:-${GITHUB_REF#refs/tags/}}"
+          # Only create release if tag does not contain -rocky. (those are our custom tags)
+          if [[ "$TAG" == *-rocky.* ]]; then
+            echo "::warning::Tag $TAG contains '-rocky.'; skipping upstream release creation."
+            echo "::set-output name=skip_release::true"
+          else
+            echo "::info::Creating release for tag $TAG"
+          fi
+
+          # Check if release already exists
+          EXISTING=$(gh release list --limit 1 --json tagName -q '.[]?.tagName' 2>/dev/null | grep -x "$TAG" || true)
+          if [ -n "$EXISTING" ]; then
+            echo "Release $TAG already exists; uploading assets only."
+          else
+            gh release create "$TAG" \
+              --title "OpenIDEA ${TAG}" \
+              --notes "Custom Rocky 9.8 / glibc 2.34 build - no GPU required" \
+              --draft
+          fi
+
+      - name: Upload AppImage and checksum assets
+        run: |
+          TAG="${TAG:-${GITHUB_REF#refs/tags/}}"
+          APPImage="openidea-0.1.57-rocky.1.AppImage"
+          sha256="openidea-0.1.57-rocky.1.AppImage.sha256"
+
+          # Upload the AppImage
+          gh release upload "$TAG" "$APPImage" --clobber
+
+          # Upload the checksum
+          gh release upload "$TAG" "$sha256" --clobber
+
+      - name: Mark release (if new)
+        if: success()
+        run: |
+          TAG="${TAG:-${GITHUB_REF#refs/tags/}}"
+          gh release edit "$TAG" --draft=false

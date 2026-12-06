@@ -92,7 +92,7 @@ if grep -Eq '/(usr/)?lib64/lib(glib|gio|gobject|gmodule|gthread)-2\.0\.so' build
   exit 1
 fi
 for library in data i18n uc; do
-  grep -Eq "^ICU_${library}_LIBRARY_RELEASE:FILEPATH=$prefix/lib/libicu$library\.so$" build/CMakeCache.txt || {
+  grep -Fxq "ICU_${library^^}_LIBRARY_RELEASE:FILEPATH=$prefix/lib/libicu$library.so" build/CMakeCache.txt || {
     echo "WebKit did not select the bundled ICU $library library." >&2
     exit 1
   }

@@ -50,6 +50,15 @@ included; those files stay outside Git.
   failures and offers Retry. The targeted Plugins/Markdown/locale tests had
   205 passes and 9 skips. The new lazy-load retry test passed separately.
 
+- Native run 47699207241 built ICU 78.3 and configured WebKit against
+  it. Its precompile guard incorrectly looked up lowercase CMake cache keys.
+  The guard now checks FindICU's uppercase keys before the expensive build.
+  Its failure log is stored locally at `/tmp/oi/ci/47699207241/webkit.log`.
+- The production frontend build passed, including the project's Safari startup
+  API and syntax checks. Three browser tests timed out during fixture startup
+  while other checks were running; a warm browser loaded the workbench and the
+  three tests were restarted with one worker.
+
 ## 1. Repository state
 
 | Item                      | Value                                                                         |

@@ -2,7 +2,7 @@ name: Release Rocky 9.8
 
 on:
   push:
-    branches: [rocky-9.8]
+    branches: [rocky-9.8, fix/rocky9-vdi-stability]
     tags: ['v*-rocky.*']
   workflow_dispatch:
 

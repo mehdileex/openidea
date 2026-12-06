@@ -52,6 +52,7 @@ install -d "$usr/lib" "$usr/libexec" "$usr/lib/gio/modules" "$usr/lib/dri" \
   "$usr/share/glvnd/egl_vendor.d" "$usr/etc/fonts"
 cp -a "$prefix/libexec/webkit2gtk-4.1" "$usr/libexec/"
 cp -a "$prefix/lib/webkit2gtk-4.1" "$usr/lib/"
+install -Dm644 "$prefix/share/licenses/icu/LICENSE" "$usr/share/licenses/icu/LICENSE"
 cp -a /usr/lib64/gio/modules/*.so "$usr/lib/gio/modules/"
 cp -a /usr/lib64/gstreamer-1.0/*.so "$usr/lib/gstreamer-1.0/"
 cp -L /usr/lib64/dri/swrast_dri.so "$usr/lib/dri/"

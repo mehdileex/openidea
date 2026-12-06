@@ -3,14 +3,15 @@ name: Release Rocky 9.8
 on:
   push:
     branches: [rocky-9.8, fix/rocky9-vdi-stability]
-    tags: ['v*-rocky.*']
+    tags: ["v*-rocky.*"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: rocky-${{ github.ref }}
+  # Let the previous ICU runtime finish its baseline runs independently.
+  group: rocky-icu78-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +29,7 @@ jobs:
         run: |
           dnf -y install epel-release
           dnf -y --enablerepo=crb install \
-            git tar xz patch findutils gcc gcc-c++ gcc-toolset-15-gcc-c++ \
+            git tar xz gzip make binutils findutils gcc gcc-c++ gcc-toolset-15-gcc-c++ \
             gcc-toolset-15-libatomic-devel cmake ninja-build bison flex gperf \
             ruby rubygem-json perl python3 python3-pip unifdef pkgconf-pkg-config which \
             libffi-devel expat-devel pcre2-devel libmount-devel libselinux-devel gettext \
@@ -48,7 +49,7 @@ jobs:
         id: webkit-cache
         with:
           path: /opt/openidea-webkit
-          key: rocky98-webkit-${{ hashFiles('scripts/rocky/build-webkit.sh', 'scripts/rocky/*.patch', 'scripts/rocky/relocate-webkit.py') }}
+          key: rocky98-webkit-${{ hashFiles('scripts/rocky/build-webkit.sh', 'scripts/rocky/relocate-webkit.py') }}
       - uses: actions/cache/restore@v4
         if: steps.webkit-cache.outputs.cache-hit != 'true'
         with:
@@ -65,11 +66,16 @@ jobs:
           path: ~/.cache/ccache
           key: rocky98-webkit-objects-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Archive WebKitGTK for packaging
-        run: tar -C /opt -czf webkit-rocky98.tar.gz openidea-webkit
+        run: tar -C /opt --exclude=openidea-webkit/symbols -czf webkit-rocky98.tar.gz openidea-webkit
       - uses: actions/upload-artifact@v4
         with:
           name: webkit-rocky98
           path: webkit-rocky98.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocky98-webkit-symbols
+          path: /opt/openidea-webkit/symbols/*.nm.gz
           if-no-files-found: error
 
   build:
@@ -136,7 +142,7 @@ jobs:
           fingerprint=$(git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -r HEAD | awk -F '\t' '
             $2 !~ /^(scripts\/rocky\/|\.github\/workflows\/|src-tauri\/scripts\/openidea-launch\.sh$|OPENIDEA-HANDOFF\.md$)/ {print}
           ' | sha256sum | cut -d ' ' -f 1)
-          engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py scripts/rocky/icu-67.patch | sha256sum | cut -d ' ' -f 1)
+          engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py | sha256sum | cut -d ' ' -f 1)
           echo "key=rocky98-application-1-$fingerprint-$engine" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: application-cache

@@ -4,21 +4,51 @@ Sanitized handoff for continuing the Rocky Linux 9.8 AppImage work. Host names,
 corporate usernames, home paths and raw VDI diagnostics are intentionally not
 included; those files stay outside Git.
 
+## Continuation on December 6, 2026
+
+- The working tree started clean on the requested branch at already-pushed
+  `9786bfaa`. That commit implements the first version of the provenance,
+  runtime-map wiring, JSC probe and separate diagnostic kit described below.
+  The older sections are retained as historical context.
+- Read both original VDI files. The original report already captured ~9 GB
+  free in `/dev/shm` and unlimited memory/PID cgroup limits on the VDI.
+- The exact extracted build #27 reproduces the Plugins failure in bundled
+  JavaScriptCore. Both plain and compact `Intl.NumberFormat` throw
+  `TypeError: failed to initialize NumberFormat`. Marketplace download counts
+  use compact formatting on render; agent counters, database charts, remote
+  idle notifications and shared i18n also call NumberFormat. ListFormat is
+  missing and date range functionality was disabled by the old ICU 67 patch.
+  Build WebKit against a checksum-pinned native ICU 78.3 and run the regressions
+  on the packaged JS engine. This reproduces a JavaScript exception separately
+  from the reported Citrix SIGABRT.
+- The resumed sandboxed OrbStack run failed before Welcome. Bubblewrap's
+  `PR_SET_SECCOMP` returned EINVAL under amd64 emulation, followed by WebKit's
+  D-Bus proxy startup error. The host and shipped sandbox settings were
+  unchanged. The build #27 runtime is still at `/tmp/oi/squash`.
+- Run 47696999045 restored the older WebKit cache and uploaded
+  `webkit-rocky98`. Its build had not completed at the first check.
+  Run 47697291145 missed that branch-scoped cache and started a baseline
+  WebKit build. Run 47698081035 is the already-pushed `9786bfaa` run.
+- The runtime-map script had a Python 3.9 annotation failure in OrbStack.
+  Audit the mapped ELF SONAMEs and fail if core process maps are inaccessible.
+  The kit also needs a native smoke test proving that the shim loads inside
+  WebKit's sandbox.
+
 ## 1. Repository state
 
-| Item | Value |
-| --- | --- |
-| Working copy | local clone of the fork (`origin`) |
-| Fork | `mehdileex/openidea` |
-| Upstream | `l0ng-ai/openidea` |
-| Active branch | `fix/rocky9-vdi-stability` |
-| Branch base | `rocky-9.8` at `1e9d19aa` |
-| HEAD | `7816360c` |
-| Merge base with upstream | `837acbbb` = merge of upstream `v0.1.58` (489 commits) into `rocky-9.8` |
-| Pre-merge backup | `backup/rocky-pre-upstream-merge` = `d263cd7` |
+| Item                      | Value                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| Working copy              | local clone of the fork (`origin`)                                            |
+| Fork                      | `mehdileex/openidea`                                                          |
+| Upstream                  | `l0ng-ai/openidea`                                                            |
+| Active branch             | `fix/rocky9-vdi-stability`                                                    |
+| Branch base               | `rocky-9.8` at `1e9d19aa`                                                     |
+| HEAD                      | `7816360c`                                                                    |
+| Merge base with upstream  | `837acbbb` = merge of upstream `v0.1.58` (489 commits) into `rocky-9.8`       |
+| Pre-merge backup          | `backup/rocky-pre-upstream-merge` = `d263cd7`                                 |
 | Published remote branches | `rocky-9.8` (up to `1e9d19aa`), `fix/rocky9-vdi-stability` (up to `7816360c`) |
-| Uncommitted changes | none at handoff time |
-| Stable release / `main` | untouched; do not merge or overwrite them |
+| Uncommitted changes       | none at handoff time                                                          |
+| Stable release / `main`   | untouched; do not merge or overwrite them                                     |
 
 Commits added on top of the upstream merge:
 
@@ -88,7 +118,7 @@ Leading hypotheses to test, in order:
 2. A project-only frontend path (editor init, Web Worker, WASM/JSC, IPC burst,
    accessibility bridge, dynamically loaded module) hitting a `RELEASE_ASSERT`
    in the custom WebKit build.
-3. Coherence of the bundled runtime at *runtime* (not just ELF closure):
+3. Coherence of the bundled runtime at _runtime_ (not just ELF closure):
    multiple GLib/GTK/WebKit copies, host module leakage, or a dlopen-only
    dependency absent from the bundle. Static audit says this is unlikely; the
    new runtime map audit exists to falsify it on a live process tree.
@@ -357,28 +387,28 @@ which the on-VDI diagnostic must capture.
 
 ## 9. Key files
 
-| Path | Purpose |
-| --- | --- |
-| `scripts/rocky/build.sh` | Debian bundle → AppDir → AppImage; Mesa/LLVM/WebKit bundling; RPATH sanitize |
-| `scripts/rocky/build-webkit.sh` | Pinned WebKit 2.54.4 + GLib 2.86.5 + libsoup 3.8.1 build |
-| `scripts/rocky/collect-deps.py` | DT_NEEDED closure copier |
-| `scripts/rocky/check-elf.py` | ABI/RPATH/unresolved-NEEDED gate |
-| `scripts/rocky/check-runtime-map.py` | Live `/proc` library-map audit (new, not wired) |
-| `scripts/rocky/check-runtime.py` | TLS/EGL runtime probe |
-| `scripts/rocky/validate.sh` | EL9 entry; extraction, ABI, TLS/EGL, bwrap, Xvfb |
-| `scripts/rocky/validate-ui.sh` | Graphical feature walkthrough + `matrix.txt` |
-| `scripts/rocky/validate-soak.sh` | 100k files / 30 min soak |
-| `scripts/rocky/measure.py` | CPU/RSS process-tree sampler |
-| `src-tauri/scripts/openidea-launch.sh` | AppRun/VDI rendering and sandbox profile |
-| `src-tauri/src/webview_recovery.rs` | Bounded renderer recovery + crash marker |
-| `src-tauri/src/lib.rs` | Plugin registration |
-| `src-tauri/src/windows.rs` | Explicit-open clears the crash guard |
-| `src-tauri/src/window_groups.rs` | Restore skips blocked projects |
-| `crates/ide-core/src/ignored.rs` | Index/watch pruning |
-| `.github/workflows/release-rocky.yml` | webkit/build/validate/stress/publish |
-| `src/features/app/closeGuard.ts` | Exit confirmation (`Confirm Exit`, `Exit`) |
-| `src/features/app/appActions.ts` | `app.quit` palette action |
-| `src/platform/keymaps/intellij-windows.ts` | Linux keybindings used by the harness |
+| Path                                       | Purpose                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| `scripts/rocky/build.sh`                   | Debian bundle → AppDir → AppImage; Mesa/LLVM/WebKit bundling; RPATH sanitize |
+| `scripts/rocky/build-webkit.sh`            | Pinned WebKit 2.54.4 + GLib 2.86.5 + libsoup 3.8.1 build                     |
+| `scripts/rocky/collect-deps.py`            | DT_NEEDED closure copier                                                     |
+| `scripts/rocky/check-elf.py`               | ABI/RPATH/unresolved-NEEDED gate                                             |
+| `scripts/rocky/check-runtime-map.py`       | Live `/proc` library-map audit (new, not wired)                              |
+| `scripts/rocky/check-runtime.py`           | TLS/EGL runtime probe                                                        |
+| `scripts/rocky/validate.sh`                | EL9 entry; extraction, ABI, TLS/EGL, bwrap, Xvfb                             |
+| `scripts/rocky/validate-ui.sh`             | Graphical feature walkthrough + `matrix.txt`                                 |
+| `scripts/rocky/validate-soak.sh`           | 100k files / 30 min soak                                                     |
+| `scripts/rocky/measure.py`                 | CPU/RSS process-tree sampler                                                 |
+| `src-tauri/scripts/openidea-launch.sh`     | AppRun/VDI rendering and sandbox profile                                     |
+| `src-tauri/src/webview_recovery.rs`        | Bounded renderer recovery + crash marker                                     |
+| `src-tauri/src/lib.rs`                     | Plugin registration                                                          |
+| `src-tauri/src/windows.rs`                 | Explicit-open clears the crash guard                                         |
+| `src-tauri/src/window_groups.rs`           | Restore skips blocked projects                                               |
+| `crates/ide-core/src/ignored.rs`           | Index/watch pruning                                                          |
+| `.github/workflows/release-rocky.yml`      | webkit/build/validate/stress/publish                                         |
+| `src/features/app/closeGuard.ts`           | Exit confirmation (`Confirm Exit`, `Exit`)                                   |
+| `src/features/app/appActions.ts`           | `app.quit` palette action                                                    |
+| `src/platform/keymaps/intellij-windows.ts` | Linux keybindings used by the harness                                        |
 
 Upstream issue: `l0ng-ai/openidea#5929` (EL9 glibc/GLIBCXX load failure; closed as
 unsupported upstream). Its comments are not about the SIGABRT.

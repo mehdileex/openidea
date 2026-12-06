@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 version=2.54.4
+icu_version=78.3
 prefix=/opt/openidea-webkit
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -15,6 +16,10 @@ fetch_source() {
   tar -xf "$name.tar.xz"
 }
 
+curl --fail --location --retry 3 \
+  -o icu-sources.tgz "https://github.com/unicode-org/icu/releases/download/release-$icu_version/icu4c-$icu_version-sources.tgz"
+echo '3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0  icu-sources.tgz' | sha256sum --check
+tar -xf icu-sources.tgz
 fetch_source https://download.gnome.org/sources/glib/2.86 glib-2.86.5 \
   ce85a947bb8b3c0204dbeff79aec39bcb46371c6fafb64ba5b8726c71e038d5f
 fetch_source https://download.gnome.org/sources/libsoup/3.8 libsoup-3.8.1 \
@@ -29,6 +34,19 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export LD_LIBRARY_PATH="$prefix/lib"
 export GIO_EXTRA_MODULES=/usr/lib64/gio/modules
 
+# JavaScriptCore's full Intl implementation requires modern ICU. Build it
+# against the target glibc and let packaging copy its ELF dependency closure.
+mkdir icu-build
+(
+  cd icu-build
+  ../icu/source/runConfigureICU Linux --prefix="$prefix" --libdir="$prefix/lib" \
+    --disable-tests --disable-samples
+  make -j "$(nproc)"
+  make install
+)
+install -Dm644 icu/LICENSE "$prefix/share/licenses/icu/LICENSE"
+pkg-config --exact-version "$icu_version" icu-i18n
+
 "$meson" setup glib-build glib-2.86.5 --prefix="$prefix" --libdir=lib --wrap-mode=nofallback \
   --buildtype=release -Dtests=false -Dintrospection=disabled -Dsysprof=disabled
 "$meson" compile -C glib-build
@@ -40,8 +58,6 @@ export GIO_EXTRA_MODULES=/usr/lib64/gio/modules
 "$meson" install -C soup-build --strip
 
 cd "webkitgtk-$version"
-# Compatibility patch from Rocky's webkit2gtk3-2.54.2-0.el9_8.2 source RPM.
-patch -p1 < "$script_dir/icu-67.patch"
 python3 "$script_dir/relocate-webkit.py"
 
 set +u
@@ -56,7 +72,8 @@ cmake -S . -B build -G Ninja \
   -DCMAKE_JOB_POOLS=link=1 -DCMAKE_JOB_POOL_LINK=link \
   -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$prefix/lib" \
   -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath-link,$prefix/lib" \
-  -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$prefix" -DPORT=GTK -DUSE_GTK4=OFF \
+  -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$prefix" -DICU_ROOT="$prefix" \
+  -DPORT=GTK -DUSE_GTK4=OFF \
   -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
   -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_GAMEPAD=OFF \
@@ -74,6 +91,21 @@ if grep -Eq '/(usr/)?lib64/lib(glib|gio|gobject|gmodule|gthread)-2\.0\.so' build
   echo "WebKit's link graph still contains system GLib libraries." >&2
   exit 1
 fi
+for library in data i18n uc; do
+  grep -Eq "^ICU_${library}_LIBRARY_RELEASE:FILEPATH=$prefix/lib/libicu$library\.so$" build/CMakeCache.txt || {
+    echo "WebKit did not select the bundled ICU $library library." >&2
+    exit 1
+  }
+done
 cmake --build build --parallel "${WEBKIT_BUILD_JOBS:-4}"
 cmake --install build --strip
+# Keep address-to-symbol tables outside the AppImage for real VDI crash stacks.
+mkdir -p "$prefix/symbols"
+for soname in libjavascriptcoregtk-4.1.so libwebkit2gtk-4.1.so; do
+  library=$(readlink -f "build/lib/$soname")
+  {
+    readelf -n "$library" | awk '/Build ID:/ { print "# build-id " $NF }'
+    nm -n -S --defined-only "$library"
+  } | gzip > "$prefix/symbols/$soname.nm.gz"
+done
 PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --exact-version "$version" webkit2gtk-4.1

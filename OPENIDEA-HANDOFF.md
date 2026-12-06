@@ -34,6 +34,22 @@ included; those files stay outside Git.
   The kit also needs a native smoke test proving that the shim loads inside
   WebKit's sandbox.
 
+- Commit `23550eab` removes the ICU 67 backport, pins native ICU 78.3,
+  adds exact packaged Intl regressions and retains WebKit/JSC symbol tables
+  outside the AppImage. Native rebuild 47699207241 started at 20:43 UTC.
+- The next revision audits actual mapped ELF SONAMEs on the target Python
+  3.9 runtime, checks exact provenance, verifies the Plugins UI and AT-SPI
+  registry, requires trusted fixture opens and a completed 100k-file scan,
+  and validates the diagnostic preload in a separate native job.
+- The diagnostic uses a verified private AppImage extraction. WebKit can see
+  the separate shim through its existing read-only bundle mount. The compiled
+  shim captured and re-raised a synthetic SIGABRT in the existing OrbStack
+  container (status 134), including the fault-time instruction pointer, map,
+  and stack. The actual sandboxed renderer check is still pending on native CI.
+- The Plugins contribution now catches and logs both lazy-load and render
+  failures and offers Retry. The targeted Plugins/Markdown/locale tests had
+  205 passes and 9 skips. The new lazy-load retry test passed separately.
+
 ## 1. Repository state
 
 | Item                      | Value                                                                         |

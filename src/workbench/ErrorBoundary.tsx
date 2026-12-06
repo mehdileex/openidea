@@ -1,4 +1,5 @@
 import { Component, type ComponentType, type ReactNode } from "react";
+import { logError } from "@/platform/errorLog";
 
 interface Props {
   /** Shown in logs to identify the failing contribution. */
@@ -16,7 +17,7 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
   }
 
   componentDidCatch(error: Error) {
-    console.error(`[workbench] ${this.props.name} crashed`, error);
+    logError(`[workbench] ${this.props.name} crashed`, error);
   }
 
   render() {

@@ -97,15 +97,19 @@ wait_window() {
 await_text() {
   local marker=$1 capture=$2 id
   for ((i = 0; i < 120; i++)); do
-    kill -0 "$app"
+    kill -0 "$app" || fail "Renderer stability" "the IDE exited while waiting for $marker"
+    if grep -Eqi 'web process terminated unexpectedly|failed to .*dbus-proxy|sandboxing will be disabled' startup.log; then
+      fail "Renderer stability" "renderer or sandbox failure while waiting for $marker; startup.log"
+    fi
     while read -r id; do
       [[ -n "$id" ]] || continue
       shot "$id" "$capture" || continue
       if grep -Fqi 'Trust and Open' "$capture.txt"; then
-        click_phrase "$id" "${capture}-dialog" trust folder \
-          || click_phrase "$id" "${capture}-dialog" trust project \
-          || click_last_word "$id" "${capture}-dialog" preview \
-          || true
+        # Linux places Trust Project immediately before the focused Preview button.
+        if ! click_phrase "$id" "${capture}-dialog" trust project; then
+          xdotool windowfocus --sync "$id" &&
+            xdotool key --clearmodifiers shift+Tab space
+        fi
         continue
       fi
       if grep -Fqi 'would you like to open' "$capture.txt"; then
@@ -170,6 +174,40 @@ network_pid=$(pgrep -x WebKitNetworkPr | head -1 || true)
 ps -p "$network_pid" -o pid,ppid,rss,pcpu,comm | tee -a validation.txt
 echo "Bundled WebKitNetworkProcess is running under its upstream sandbox policy." | tee -a validation.txt
 pass "WebKit network process" "running under upstream sandbox policy"
+
+# Query the separate AT-SPI bus and the desktop accessibility root.
+accessibility_address=$(gdbus call --session --timeout 5 --dest org.a11y.Bus \
+  --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress | sed -n "s/.*'\([^']*\)'.*/\1/p")
+[[ -n "$accessibility_address" ]] || fail "AT-SPI" "session accessibility bus did not provide an address"
+gdbus call --address "$accessibility_address" --timeout 5 --dest org.a11y.atspi.Registry \
+  --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren \
+  > accessibility.txt || fail "AT-SPI" "desktop registry did not respond"
+grep -q "accessible/root" accessibility.txt || fail "AT-SPI" "no application accessibility root was registered"
+pass "AT-SPI" "desktop registry returned an application accessibility root; accessibility.txt"
+
+click_word "$window" welcome-plugins-tab plugins || fail "Plugins page" "could not locate Welcome → Plugins"
+for ((i = 0; i < 40; i++)); do
+  shot "$window" welcome-plugins
+  if grep -Fqi 'Marketplace' welcome-plugins.txt && grep -Fqi 'Installed' welcome-plugins.txt &&
+     grep -Eqi 'Featured|Community|Examples' welcome-plugins.txt; then
+    break
+  fi
+  sleep 0.5
+done
+grep -Fqi 'Marketplace' welcome-plugins.txt && grep -Fqi 'Installed' welcome-plugins.txt &&
+  grep -Eqi 'Featured|Community|Examples' welcome-plugins.txt ||
+  fail "Plugins page" "Marketplace rows did not render; welcome-plugins.png"
+click_word "$window" welcome-plugins-installed-tab installed || fail "Plugins page" "could not switch to Installed"
+for ((i = 0; i < 20; i++)); do
+  shot "$window" welcome-plugins-installed
+  grep -Fqi 'No plugins installed' welcome-plugins-installed.txt && break
+  sleep 0.5
+done
+grep -Fqi 'No plugins installed' welcome-plugins-installed.txt ||
+  fail "Plugins page" "the Installed tab did not show the fresh profile's empty state"
+pass "Plugins page" "Marketplace items and the Installed tab rendered from Welcome"
+click_word "$window" welcome-projects-tab projects || fail "Welcome navigation" "could not return to Projects"
+sleep 0.5
 
 # New Project wizard: open it from the welcome screen, verify its content, close it.
 ocr_tsv "$window" welcome
@@ -250,10 +288,29 @@ grep -F "opened $fixture in window " startup.log || fail "Open project" "no back
 owner=$(xdotool getwindowpid "$window")
 test "$(xdotool getwindowpid "$window")" = "$owner" || fail "Open project" "window owner changed"
 test "$(cat "/proc/$owner/comm")" = openidea || fail "Open project" "unexpected owner process"
-tr '\0' '\n' < "/proc/$owner/environ" | grep -Fx 'WEBKIT_DISABLE_DMABUF_RENDERER=1' \
-  || fail "VDI renderer profile" "software rendering profile not applied"
+for node in /dev/dri/renderD*; do
+  [[ ! -r "$node" || ! -w "$node" ]] || fail "VDI renderer profile" "the runner has a usable render node"
+done
+environment=$(tr '\0' '\n' < "/proc/$owner/environ")
+for setting in WEBKIT_FORCE_SANDBOX=1 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe WEBKIT_DISABLE_DMABUF_RENDERER=1; do
+  grep -Fxq "$setting" <<< "$environment" || fail "VDI renderer profile" "missing $setting"
+done
+if grep -q '^WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=' <<< "$environment"; then
+  fail "VDI renderer profile" "sandbox override reached the IDE"
+fi
 pass "Open project + text editor" "Orchard.txt rendered in the packaged AppImage"
-pass "VDI renderer profile" "LIBGL_ALWAYS_SOFTWARE/GALLIUM_DRIVER/DMA-BUF disabled"
+pass "VDI renderer profile" "no usable render node; llvmpipe, DMA-BUF disabled and WebKit sandbox forced"
+python3 - "$fixture" <<'PYTHON' || fail "Project trust" "the fixture was not individually trusted"
+import json
+import os
+import sys
+from pathlib import Path
+
+data = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share"))
+trust = json.loads((data / "ai.l0ng.openidea/project-trust.json").read_text())
+assert sys.argv[1] in trust["projects"] and not trust["locations"], trust
+PYTHON
+pass "Project trust" "only the requested fixture was trusted through the IDE"
 
 # Snapshot only renderers descended from the editor window's owner.
 renderer_set() {
@@ -376,6 +433,10 @@ open_target "$fixture/Project1" "$fixture/Project1/Marker1.txt"
 await_text 'CONTENT_1_PROJECT' project-switch-back || fail "Project switching" "warm switch back to Project1 failed"
 test "$window" = "${project_window[1]}" || fail "Project switching" "Project1 opened a duplicate window"
 pass "Project switching" "warm return to an already-open project focused its window"
+if ! python3 /validation/check-runtime-map.py "$owner" | tee -a validation.txt; then
+  fail "Warm runtime library map" "an unexpected provider appeared after project switching"
+fi
+pass "Warm runtime library map" "mapped providers remain inside the AppImage after switching projects"
 
 # Renderer survival across the whole run: the first project's renderers are not replaced.
 for ((i = 0; i < 10; i++)); do
@@ -417,23 +478,10 @@ for ((i = 0; i < 60; i++)); do
   fi
   sleep 0.5
 done
-# Last resort for a palette that did not run the action: ask the window manager
-# (none under Xvfb) or fall back to closing the remaining windows.
-if kill -0 "$app" 2>/dev/null; then
-  windows=$(xdotool search --onlyvisible --pid "$owner" 2>/dev/null || true)
-  for id in $windows; do
-    xdotool windowclose "$id" 2>/dev/null || true
-    sleep 0.3
-  done
-  for ((i = 0; i < 40; i++)); do
-    kill -0 "$app" 2>/dev/null || break
-    sleep 0.5
-  done
-fi
 if kill -0 "$app" 2>/dev/null; then
   fail "Graceful shutdown" "application did not exit after closing its windows"
 fi
-wait "$app" 2>/dev/null || true
+wait "$app" || fail "Graceful shutdown" "the AppImage exited with nonzero status"
 trap - EXIT
 leftover=$(pgrep -x WebKitWebProces || true)
 [[ -z "$leftover" ]] || { ps -p "$leftover" -o pid,ppid,comm | tee -a validation.txt; fail "Process cleanup" "WebKit renderers survived application exit"; }

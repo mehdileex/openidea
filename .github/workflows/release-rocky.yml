@@ -184,7 +184,7 @@ jobs:
           dnf -y install epel-release
           dnf -y install git tar binutils python3 openssl shadow-utils procps-ng \
             xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon bubblewrap \
-            xdotool ImageMagick tesseract tesseract-langpack-eng
+            xdotool ImageMagick tesseract tesseract-langpack-eng at-spi2-core glib2
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
@@ -195,7 +195,10 @@ jobs:
       - name: Check ELF dependencies and render the IDE with the sandbox enabled
         run: |
           cp -a scripts/rocky /validation
-          printf '%s\n' "$GITHUB_SHA" > /validation-expected-commit
+          {
+            printf '%s\n' "$GITHUB_SHA"
+            git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1
+          } > /validation/expected-source
           cp src-tauri/scripts/openidea-launch.sh /validation/openidea-launch.sh
           useradd --create-home rocky-test
           chown -R rocky-test:rocky-test /validation-output
@@ -216,6 +219,13 @@ jobs:
             /validation-output/matrix.txt
             /validation-output/startup.log
             /validation-output/frontend.txt
+            /validation-output/accessibility.txt
+            /validation-output/welcome-plugins.png
+            /validation-output/welcome-plugins.txt
+            /validation-output/welcome-plugins-installed.png
+            /validation-output/welcome-plugins-installed.txt
+            /validation-output/project-first.png
+            /validation-output/project-first.txt
             /validation-output/wizard.png
             /validation-output/wizard.txt
             /validation-output/markdown-preview.png
@@ -260,7 +270,10 @@ jobs:
           OPENIDEA_SOAK_MINUTES: "30"
         run: |
           cp -a scripts/rocky /validation
-          printf '%s\n' "$GITHUB_SHA" > /validation-expected-commit
+          {
+            printf '%s\n' "$GITHUB_SHA"
+            git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1
+          } > /validation/expected-source
           cp src-tauri/scripts/openidea-launch.sh /validation/openidea-launch.sh
           useradd --create-home rocky-test
           chown -R rocky-test:rocky-test /validation-output
@@ -287,30 +300,63 @@ jobs:
   diagnostic:
     needs: build
     # A small, self-contained capture kit for the real VDI. It runs the shipped
-    # AppImage unchanged and never disables the sandbox.
-    runs-on: ubuntu-latest
+    # AppImage in a private extraction and preserves the WebKit sandbox.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     container:
       image: quay.io/rockylinux/rockylinux:9.8
+      options: --privileged
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install the compiler
+      - name: Install diagnostic validation tools
         run: |
-          dnf -y install gcc tar gzip coreutils
+          dnf -y install gcc git tar gzip coreutils shadow-utils procps-ng \
+            xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Build the crash-capture preload and package the kit
+      - uses: actions/download-artifact@v4
+        with:
+          name: openidea-rocky98
+          path: /diagnostic-input
+      - name: Build and test the crash-capture preload
         run: |
           work=$(mktemp -d)
           install -d "$work/openidea-vdi-diagnostic"
-          gcc -O2 -g -fPIC -shared -fno-omit-frame-pointer \
+          gcc -O2 -g -fPIC -shared -fno-omit-frame-pointer -Wall -Wextra -Werror \
             -o "$work/openidea-vdi-diagnostic/crash-capture.so" \
             scripts/rocky/vdi/crash-capture.c
           install -m755 scripts/rocky/vdi/diagnose.sh "$work/openidea-vdi-diagnostic/diagnose.sh"
           install -m644 scripts/rocky/vdi/README.md "$work/openidea-vdi-diagnostic/README.md"
+          chmod 755 "$work"
+          useradd --create-home rocky-test
+          printf '#include <stdlib.h>\nint main(void) { abort(); }\n' |
+            gcc -x c -g -o "$work/WebKitWebProcess" -
+          status=0
+          runuser -u rocky-test -- bash -c 'ulimit -c 0; LD_PRELOAD="$1" exec "$2"' bash \
+            "$work/openidea-vdi-diagnostic/crash-capture.so" "$work/WebKitWebProcess" \
+            > shim-smoke.log 2>&1 || status=$?
+          test "$status" = 134
+          grep -q 'signal=SIGABRT .*rip=0x' shim-smoke.log
+          grep -q '^--- /proc/self/maps ---$' shim-smoke.log
+          grep -q '^=== end openidea crash-capture ===$' shim-smoke.log
+
+          chmod +x /diagnostic-input/*.AppImage
+          runuser -u rocky-test -- bash -c '
+            set -e
+            export XDG_RUNTIME_DIR="$(mktemp -d)"
+            trap '\''rm -rf "$XDG_RUNTIME_DIR"'\'' EXIT
+            export OPENIDEA_DIAGNOSTIC_TIMEOUT=25 OPENIDEA_DIAGNOSTIC_NO_TAR=1
+            dbus-run-session -- xvfb-run -a bash "$1/diagnose.sh" /diagnostic-input/*.AppImage "$XDG_RUNTIME_DIR/evidence"
+            cp "$XDG_RUNTIME_DIR/evidence/application.log" /home/rocky-test/diagnostic.log
+            grep -q "openidea crash-capture ready: WebKitWebProcess" /home/rocky-test/diagnostic.log
+            if grep -Eqi "sandboxing will be disabled|failed to .*dbus-proxy" /home/rocky-test/diagnostic.log; then
+              exit 1
+            fi
+          ' bash "$work/openidea-vdi-diagnostic"
+
           cat > "$work/openidea-vdi-diagnostic/manifest.txt" <<EOF
           commit=$(git rev-parse HEAD)
           tree=$(git ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1)
@@ -327,6 +373,14 @@ jobs:
             openidea-vdi-diagnostic.tar.gz
             openidea-vdi-diagnostic.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rocky98-diagnostic-evidence
+          path: |
+            shim-smoke.log
+            /home/rocky-test/diagnostic.log
+          if-no-files-found: warn
 
   publish:
     if: github.repository == 'mehdileex/openidea' && github.ref_type == 'tag'

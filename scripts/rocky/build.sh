@@ -143,7 +143,7 @@ commit=$(git rev-parse HEAD)
 tree=$(git ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1)
 launch=$(sha256sum src-tauri/scripts/openidea-launch.sh | cut -d ' ' -f 1)
 dirty=false
-git diff-index --quiet HEAD -- || dirty=true
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || dirty=true
 cat > "$usr/share/openidea/provenance.json" <<EOF
 {
   "commit": "$commit",

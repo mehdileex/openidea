@@ -11,6 +11,8 @@ type LazyOptions = {
    * download, parse and heap in every window, opened or not.
    */
   prefetch?: boolean;
+  /** Let the parent error boundary handle a rejected load. */
+  throwOnError?: boolean;
 };
 
 export type LazyComponent<P extends object = Record<string, never>> = ComponentType<P> & {
@@ -25,7 +27,7 @@ export type LazyComponent<P extends object = Record<string, never>> = ComponentT
  */
 export function lazyComponent<P extends object>(
   load: () => Promise<ComponentType<P>>,
-  { prefetch = false }: LazyOptions = {},
+  { prefetch = false, throwOnError = false }: LazyOptions = {},
 ): LazyComponent<P> {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<ComponentType<P>> | null = null;
@@ -41,17 +43,22 @@ export function lazyComponent<P extends object>(
 
   function LazyComponent(props: P) {
     const [Component, setComponent] = useState<ComponentType<P> | null>(() => loaded);
+    const [failure, setFailure] = useState<{ reason: unknown } | null>(null);
     useEffect(() => {
       if (Component) return;
       let live = true;
       get().then(
         (c) => live && setComponent(() => c),
-        (e: unknown) => console.error("could not load view", e),
+        (reason: unknown) => {
+          if (!throwOnError) console.error("could not load view", reason);
+          else if (live) setFailure({ reason });
+        },
       );
       return () => {
         live = false;
       };
     }, [Component]);
+    if (failure) throw failure.reason ?? new Error("could not load view");
     return Component ? <Component {...props} /> : null;
   }
   LazyComponent.preload = get;

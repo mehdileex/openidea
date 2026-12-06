@@ -44,19 +44,28 @@ provenance="$appdir/usr/share/openidea/provenance.json"
 test -f "$provenance"
 cat "$provenance" | tee -a "$output/validation.txt"
 cp "$provenance" "$output/provenance.json"
-if [[ -f /validation-expected-commit ]]; then
-  expected=$(tr -d '[:space:]' < /validation-expected-commit)
-  actual=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$provenance")
-  [[ "$actual" == "$expected" ]] || {
-    echo "provenance commit $actual does not match the checked-out $expected" >&2
-    exit 1
-  }
-fi
-if [[ -f /validation/openidea-launch.sh ]]; then
-  cmp -s "$appdir/AppRun" /validation/openidea-launch.sh || {
-    echo "the packaged AppRun is not the checked-out launcher" >&2
-    exit 1
-  }
+if [[ -f /validation/expected-source ]]; then
+  cmp "$appdir/AppRun" /validation/openidea-launch.sh
+  python3 - "$provenance" /validation/expected-source "$appdir/AppRun" <<'PYTHON'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+manifest, expected, launcher = map(Path, sys.argv[1:])
+commit, tree = expected.read_text().splitlines()
+metadata = json.loads(manifest.read_text())
+checks = {
+    "commit": commit,
+    "tracked_tree_sha256": tree,
+    "launch_script_sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+    "source_dirty": False,
+}
+for field, value in checks.items():
+    if metadata[field] != value:
+        raise SystemExit(f"provenance {field}: expected {value!r}, got {metadata[field]!r}")
+print("Provenance matches the validated checkout and packaged launcher.")
+PYTHON
 fi
 
 python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$output/validation.txt"

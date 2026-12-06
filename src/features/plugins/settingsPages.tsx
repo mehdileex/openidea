@@ -3,10 +3,12 @@
  * page, projects plugin commands/keymaps/settings/themes, and follows plugin
  * updates without pulling in CodeMirror editor extensions.
  */
+import { useState } from "react";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { languageListChanged } from "@/platform/languageList";
-import { lazyComponent, lazyWhen } from "@/ui";
+import { Button, EmptyState, T, lazyComponent, lazyWhen } from "@/ui";
 import { registerOverlay, registerSettingsPage } from "@/workbench/contributions";
+import { ErrorBoundary } from "@/workbench/ErrorBoundary";
 import { pluginsBackend } from "./backend";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { defineCoreUiPoints, pluginActionId } from "./corePoints";
@@ -18,6 +20,36 @@ import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
 import { syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
+const LazyPluginsPage = lazyComponent(() => import("./PluginsPage").then((m) => m.PluginsPage), {
+  throwOnError: true,
+});
+
+function PluginsSettingsPage() {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <ErrorBoundary
+      name="Plugins page"
+      key={attempt}
+      fallback={
+        <EmptyState
+          title={
+            <span role="alert">
+              <T>This page could not be displayed</T>
+            </span>
+          }
+          actions={
+            <Button onClick={() => setAttempt((n) => n + 1)}>
+              <T>Retry</T>
+            </Button>
+          }
+        />
+      }
+    >
+      <LazyPluginsPage />
+    </ErrorBoundary>
+  );
+}
+
 export function registerPluginsPage(): () => void {
   return registerSettingsPage({
     id: SETTINGS_PAGE_ID,
@@ -26,7 +58,7 @@ export function registerPluginsPage(): () => void {
     order: 250,
     bleed: true,
     keywords: ["plugin", "extension", "wasm", "install", "theme", "marketplace"],
-    component: lazyComponent(() => import("./PluginsPage").then((m) => m.PluginsPage)),
+    component: PluginsSettingsPage,
   });
 }
 

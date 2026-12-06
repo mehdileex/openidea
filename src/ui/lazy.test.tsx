@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { ComponentType } from "react";
+import { Component, type ComponentType, type ReactNode } from "react";
 
 // The prefetch list is module state, so every test starts from a fresh module.
 async function setup() {
@@ -56,4 +56,45 @@ describe("prefetchLazyComponents", () => {
     expect(screen.getByText("warm")).toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(1);
   });
+});
+
+it("surfaces an opted-in load failure and loads again on remount", async () => {
+  const { lazyComponent } = await setup();
+  const load = vi
+    .fn<() => Promise<ComponentType>>()
+    .mockRejectedValueOnce(new Error("chunk unavailable"))
+    .mockResolvedValue(view("plugins loaded"));
+  const Lazy = lazyComponent(load, { throwOnError: true });
+
+  class Boundary extends Component<{ children: ReactNode }> {
+    state = { failed: false };
+
+    static getDerivedStateFromError() {
+      return { failed: true };
+    }
+
+    render() {
+      return this.state.failed ? <p>could not load plugins</p> : this.props.children;
+    }
+  }
+
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const { rerender } = render(
+      <Boundary key={0}>
+        <Lazy />
+      </Boundary>,
+    );
+    expect(await screen.findByText("could not load plugins")).toBeVisible();
+    rerender(
+      <Boundary key={1}>
+        <Lazy />
+      </Boundary>,
+    );
+    expect(await screen.findByText("plugins loaded")).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    logged.mockRestore();
+  }
 });

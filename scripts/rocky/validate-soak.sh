@@ -55,15 +55,19 @@ click_phrase() {
 await_text() {
   local marker=$1 capture=$2 id
   for ((i = 0; i < 180; i++)); do
-    kill -0 "$app"
+    kill -0 "$app" || fail "Renderer stability" "the IDE exited while waiting for $marker"
+    if grep -Eqi 'web process terminated unexpectedly|failed to .*dbus-proxy|sandboxing will be disabled' startup.log; then
+      fail "Renderer stability" "renderer or sandbox failure while waiting for $marker; startup.log"
+    fi
     while read -r id; do
       [[ -n "$id" ]] || continue
       shot "$id" "$capture" || continue
       if grep -Fqi 'Trust and Open' "$capture.txt"; then
-        click_phrase "$id" "${capture}-dialog" trust folder \
-          || click_phrase "$id" "${capture}-dialog" trust project \
-          || click_last_word "$id" "${capture}-dialog" preview \
-          || true
+        # Linux places Trust Project immediately before the focused Preview button.
+        if ! click_phrase "$id" "${capture}-dialog" trust project; then
+          xdotool windowfocus --sync "$id" &&
+            xdotool key --clearmodifiers shift+Tab space
+        fi
         continue
       fi
       if grep -Fqi 'would you like to open' "$capture.txt"; then
@@ -142,22 +146,27 @@ if ! python3 /validation/check-runtime-map.py "$owner" | tee -a "$perf"; then
 fi
 pass "Runtime library map" "one in-AppImage provider per bundled soname; no host leakage"
 
-# Wait for indexing to settle: idle CPU must fall below 20% of one core.
+# Require a completed index scan and idle CPU below 20% of one core.
 settled=0
-for ((attempt = 1; attempt <= 40; attempt++)); do
+for ((attempt = 1; attempt <= 24; attempt++)); do
   sleep 15
   kill -0 "$app" || fail "Indexing" "application exited while indexing"
   result=$(sample 10)
   cpu=$(cpu_of "$result")
   echo "indexing settle ${attempt}: $result" | tee -a "$perf"
-  if awk -v cpu="$cpu" 'BEGIN { exit !(cpu < 20) }'; then
+  indexed=$(sed -E 's/\x1b\[[0-9;]*m//g' startup.log |
+    awk '/index scan completed/ && /scope="full"/ {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^files=[0-9]+$/ && substr($i, 7) + 0 > max) max = substr($i, 7) + 0
+      }
+    } END { print max + 0 }')
+  if (( indexed >= files )) && awk -v cpu="$cpu" 'BEGIN { exit !(cpu != "" && cpu < 20) }'; then
     settled=1
     break
   fi
 done
-[[ "$settled" == 1 ]] || fail "Indexing" "CPU did not settle below 20% of one core within 10 minutes"
-pass "Indexing settles" "idle CPU below 20% of one core after indexing; see perf.txt"
-settle_sample=$(sample 10)
+[[ "$settled" == 1 ]] || fail "Indexing" "index or CPU settle gate failed within 10 minutes; indexed=$indexed"
+pass "Indexing settles" "indexed $indexed files; idle CPU below 20% of one core; perf.txt"
 
 # Keep the source file open and cycle through five projects every five minutes.
 last_slot=-1
@@ -192,9 +201,15 @@ while [[ $(( $(date +%s) - soak_start )) -lt $(( minutes * 60 )) ]]; do
     xdotool windowfocus --sync "$window" 2>/dev/null || true
     xdotool key --clearmodifiers alt+F12
     sleep 1
-    xdotool type --delay 5 'for i in $(seq 1 3000); do echo soak$i; done'
+    proof="$base/soak-terminal-$slot"
+    xdotool type --delay 5 "seq 1 3000 | tee '$proof'"
     xdotool key --clearmodifiers Return
-    sleep 3
+    for ((i = 0; i < 20; i++)); do
+      [[ -f "$proof" ]] && [[ "$(wc -l < "$proof")" -eq 3000 ]] && break
+      sleep 0.5
+    done
+    [[ -f "$proof" ]] && [[ "$(wc -l < "$proof")" -eq 3000 ]] ||
+      fail "Soak terminal" "PTY did not write all 3000 lines"
     kill -0 "$app" || fail "Soak terminal" "application exited during terminal output"
     pgrep -x WebKitWebProces >/dev/null || fail "Soak terminal" "renderer died during terminal output"
     # Hide the tool window so the next cycle's editing input reaches the editor and
@@ -210,7 +225,10 @@ final=$(sample 10)
 echo "final: $final" | tee -a "$perf"
 rss=$(sed -n 's/.*rss_kib=\([0-9]*\).*/\1/p' <<<"$final")
 echo "Final application-tree RSS: $(( rss / 1024 )) MiB" | tee -a validation.txt
-pass "30-minute soak" "$(( minutes )) minutes of edits, switches and terminal output; see perf.txt"
+if grep -Eqi 'web process terminated unexpectedly|failed to .*dbus-proxy|sandboxing will be disabled' startup.log; then
+  fail "Soak" "renderer or sandbox failure at the end of the soak"
+fi
+pass "30-minute soak" "$minutes minutes of edits, switches and terminal output; see perf.txt"
 
 # Graceful shutdown through the app's own Exit action, as in the short run.
 xdotool windowfocus --sync "$editor" 2>/dev/null || true
@@ -229,21 +247,11 @@ for ((i = 0; i < 60; i++)); do
   fi
   sleep 0.5
 done
-if kill -0 "$app" 2>/dev/null; then
-  windows=$(xdotool search --onlyvisible --pid "$owner" 2>/dev/null || true)
-  for id in $windows; do
-    xdotool windowclose "$id" 2>/dev/null || true
-    sleep 0.3
-  done
-  for ((i = 0; i < 40; i++)); do
-    kill -0 "$app" 2>/dev/null || break
-    sleep 0.5
-  done
-fi
 kill -0 "$app" 2>/dev/null && fail "Soak shutdown" "application did not exit"
-wait "$app" 2>/dev/null || true
+wait "$app" || fail "Graceful shutdown" "the AppImage exited with nonzero status"
 trap - EXIT
-leftover=$(pgrep -x WebKitWebProces || true)
-[[ -z "$leftover" ]] || fail "Soak cleanup" "WebKit renderers survived application exit"
+for process in WebKitWebProces WebKitNetworkPr; do
+  pgrep -x "$process" >/dev/null && fail "Soak cleanup" "$process survived application exit"
+done
 pass "Soak shutdown" "clean exit and no orphaned WebKit processes"
 echo "Soak finished in $(( $(date +%s%3N) - started )) ms" | tee -a validation.txt

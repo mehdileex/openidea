@@ -1,67 +1,47 @@
-# OpenIDEA on-VDI crash diagnostic
+# OpenIDEA on-VDI renderer diagnostic
 
-This directory is packaged as a small artifact next to the Rocky 9.8 release
-candidate. It captures evidence for the `WebKitWebProcess` SIGABRT on a Citrix
-VDI **without changing the host**: the AppImage, its libraries and its WebKit
-sandbox stay exactly as shipped.
+Use this kit if the Rocky Linux 9.8 x86_64 AppImage goes blank after opening a
+project. Run it from a terminal in the same Citrix desktop session where the
+failure occurs, as your usual user. Close any running OpenIDEA windows using
+the app's Exit action first.
 
-It is not a fix and it does not weaken security. Run it only when the normal
-AppImage still makes the window go blank after opening a project.
-
-## What it collects
-
-- `environment.txt`: OS/glibc, CPU/RAM, disk and inode usage (including
-  `/dev/shm`), limits, cgroup memory/PIDs, `/dev/dri`, FUSE, NFS/CIFS mounts,
-  inotify limits, overcommit, core pattern, session and selected environment.
-- `console.log`: the application's full stdout/stderr, including
-  `G_MESSAGES_DEBUG=all`, Mesa/GL debug and Rust backtraces.
-- `crash.log` and the matching console section: for SIGABRT/SIGSEGV/SIGBUS and
-  related signals, a header (signal, PID/TID, fault address), a backtrace with
-  module and offset (works for stripped libraries), `/proc/self/status`,
-  `/proc/self/limits` and `/proc/self/maps`. The handler then re-raises so a
-  core dump still happens.
-- `samples.log`: process tree, RSS/CPU and `/dev/shm` usage every 5 seconds.
-- `summary.txt`, `appimage.sha256`, optional `glxinfo.txt`.
-
-The preload is inherited by WebKit's bubblewrap-sandboxed web process; inherited
-stderr is writable inside the sandbox.
-
-## Use on the VDI
-
-1. Copy the artifact directory and the AppImage to a normal user-writable place.
-2. In a terminal in a graphical session:
+1. Keep `openidea-vdi-diagnostic.tar.gz` beside its `.sha256` file. Keep the
+   AppImage beside its own `.sha256` file.
+2. Verify the kit and start the diagnostic. Replace the AppImage filename
+   with the filename from the same GitHub Actions run as the kit.
 
    ```sh
-   chmod +x diagnose.sh
-   ./diagnose.sh /path/to/openidea-<version>-rocky.1-x86_64.AppImage
+   sha256sum -c openidea-vdi-diagnostic.tar.gz.sha256
+   tar -xzf openidea-vdi-diagnostic.tar.gz
+   app="$PWD/openidea-0.1.58-rocky.1-x86_64.AppImage"
+   sha256sum -c "$(basename "$app").sha256"
+   chmod +x "$app"
+   bash openidea-vdi-diagnostic/diagnose.sh "$app" "$PWD/openidea-vdi-$(date +%Y%m%d-%H%M%S)"
    ```
 
-3. Open the project that makes the WebKit renderer crash. Wait about 10 seconds
-   after the window goes blank, then quit OpenIDEA normally. The run stops by
-   itself after 15 minutes; set `OPENIDEA_DIAGNOSTIC_TIMEOUT=1800` to extend it.
-4. Send back the printed `openidea-vdi-diagnostic-*.tar.gz`. Review it first:
-   it contains local paths, a process list and environment variables. It does
-   not contain file contents from the project.
+3. Open a small project that reproduces the problem. Wait 10 seconds after
+   the blank window appears and quit OpenIDEA. The command stops after 15
+   minutes. Set `OPENIDEA_DIAGNOSTIC_TIMEOUT=1800` to allow 30 minutes.
+4. Review the evidence and return `diagnostic.tar.gz` from the output
+   directory. The logs can contain local paths, mount information, and
+   session details. Set `OPENIDEA_DIAGNOSTIC_NO_TAR=1` to keep only the
+   individual files.
 
-If the VDI's disk is nearly full, set `OPENIDEA_DIAGNOSTIC_NO_TAR=1` to keep the
-directory uncompressed, and delete old `samples.log`/`console.log` afterwards.
+The kit checks the AppImage's SHA-256 before execution. It creates a private
+extraction and a fresh profile under the output directory, then removes the
+extraction and profile on exit. The diagnostic shim sits beside the extracted
+libraries so it is visible to the WebKit renderer with its normal bubblewrap
+sandbox. The original AppImage and desktop profile remain in place.
 
-## Safety
+`application.log` contains GLib and Mesa messages and the renderer's
+`crash-capture ready` marker. If WebKit receives an observed fatal signal,
+the shim writes the signal, instruction pointer, process maps and limits.
+It then attempts a backtrace and re-raises the signal. Unwinding is
+best-effort. The instruction pointer and maps are written first so they can
+still be matched to the WebKit symbol artifact if unwinding fails.
 
-- Runs as the invoking unprivileged user; does not use `sudo`.
-- Writes only under the chosen output directory.
-- Does not set `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` or disable seccomp,
-  bubblewrap or user namespaces.
-- Does not modify system libraries, Citrix, GPU drivers, SELinux, sysctl or TLS.
-- Does not send anything over the network.
-
-## Build
-
-`crash-capture.so` is compiled in the Rocky 9.8 CI container:
-
-```sh
-gcc -O2 -g -fPIC -shared -fno-omit-frame-pointer \
-  -o crash-capture.so crash-capture.c
-```
-
-It is x86_64 EL9 code; do not use it on other architectures.
+`environment.txt` records the host, session, limits, cgroups, shared memory,
+GPU devices, and mount information. `samples.log` records the application's
+process tree and resource use. `summary.txt` records the exit status and
+whether the renderer confirmed the shim. The script only reads host settings
+and uses the app's regular project-open flow.

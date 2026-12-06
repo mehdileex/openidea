@@ -1,21 +1,9 @@
 /*
- * Best-effort crash capture for WebKitGTK on a locked-down VDI.
- *
- * Load with LD_PRELOAD. The constructor runs in every process that inherits
- * the preload, including WebKit's bwrap-sandboxed children. On a fatal signal
- * the handler writes a header, a backtrace (module + offset even for stripped
- * binaries), /proc/self/status, /proc/self/limits and /proc/self/maps to the
- * inherited stderr and/or OPENIDEA_CRASH_LOG, then re-raises so the core dump
- * still happens.
- *
- * Writing to inherited stderr works inside the sandbox (bwrap preserves fd 2);
- * the file path is an extra channel for the unsandboxed UI process. Nothing is
- * sent over the network and no host state is modified.
- *
- * Build (x86_64 EL9): gcc -O2 -g -fPIC -shared -fno-omit-frame-pointer \
- *   -o crash-capture.so crash-capture.c
+ * Best-effort renderer crash capture. The diagnostic mounts this file with
+ * the private AppImage extraction and records through inherited stderr.
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -23,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 /* async-signal-safe wrappers; no stdio, no malloc on the critical path */
@@ -30,6 +19,9 @@ static void raw_write(int fd, const void *data, size_t size) {
     const char *cursor = data;
     while (size > 0) {
         ssize_t written = (ssize_t)syscall(SYS_write, fd, cursor, size);
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
         if (written <= 0) {
             return;
         }
@@ -46,7 +38,7 @@ static void raw_number(int fd, long value) {
     char buffer[32];
     size_t index = sizeof(buffer);
     int negative = value < 0;
-    unsigned long magnitude = negative ? (unsigned long)(-value) : (unsigned long)value;
+    unsigned long magnitude = negative ? 0UL - (unsigned long)value : (unsigned long)value;
     if (magnitude == 0) {
         buffer[--index] = '0';
     }
@@ -73,7 +65,16 @@ static const char *signal_name(int signal_number) {
     }
 }
 
-static int crash_fd = -1;
+static void raw_address(int fd, unsigned long address) {
+    char hex[2 * sizeof(address)];
+    size_t index = sizeof(hex);
+    do {
+        hex[--index] = "0123456789abcdef"[address & 0xf];
+        address >>= 4;
+    } while (address > 0);
+    raw_text(fd, "0x");
+    raw_write(fd, hex + index, sizeof(hex) - index);
+}
 
 static void dump_file(int fd, const char *path, size_t limit) {
     int file = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
@@ -101,8 +102,7 @@ static void dump_file(int fd, const char *path, size_t limit) {
 }
 
 static void on_fatal_signal(int signal_number, siginfo_t *info, void *context) {
-    (void)context;
-    int fd = crash_fd >= 0 ? crash_fd : STDERR_FILENO;
+    const int fd = STDERR_FILENO;
     raw_text(fd, "\n=== openidea crash-capture ===\n");
     raw_text(fd, "signal=");
     raw_text(fd, signal_name(signal_number));
@@ -113,35 +113,35 @@ static void on_fatal_signal(int signal_number, siginfo_t *info, void *context) {
     raw_text(fd, " tid=");
     raw_number(fd, (long)syscall(SYS_gettid));
     if (info) {
-        raw_text(fd, " fault_address=0x");
-        char hex[2 * sizeof(void *) + 1];
-        size_t index = sizeof(hex) - 1;
-        hex[index] = '\0';
-        unsigned long address = (unsigned long)info->si_addr;
-        if (address == 0) {
-            hex[--index] = '0';
+        raw_text(fd, " signal_code=");
+        raw_number(fd, info->si_code);
+        if (info->si_code > 0 && signal_number != SIGABRT) {
+            raw_text(fd, " fault_address=");
+            raw_address(fd, (unsigned long)info->si_addr);
         }
-        while (address > 0 && index > 0) {
-            unsigned digit = address & 0xf;
-            hex[--index] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
-            address >>= 4;
-        }
-        raw_text(fd, hex + index);
+    }
+    if (context) {
+        const ucontext_t *machine = context;
+        raw_text(fd, " rip=");
+        raw_address(fd, (unsigned long)machine->uc_mcontext.gregs[REG_RIP]);
     }
     raw_text(fd, "\n");
 
-    void *frames[96];
-    int count = backtrace(frames, (int)(sizeof(frames) / sizeof(frames[0])));
-    raw_text(fd, "backtrace:\n");
-    backtrace_symbols_fd(frames, count, fd);
-
+    // Record the program counter and map before attempting the best-effort unwind.
     dump_file(fd, "/proc/self/status", 16 * 1024);
     dump_file(fd, "/proc/self/limits", 8 * 1024);
     dump_file(fd, "/proc/self/maps", 2 * 1024 * 1024);
+
+    void *frames[96];
+    raw_text(fd, "backtrace:\n");
+    int count = backtrace(frames, (int)(sizeof(frames) / sizeof(frames[0])));
+    backtrace_symbols_fd(frames, count, fd);
     raw_text(fd, "=== end openidea crash-capture ===\n");
 
-    signal(signal_number, SIG_DFL);
-    syscall(SYS_tgkill, getpid(), (pid_t)syscall(SYS_gettid), signal_number);
+    // SA_RESETHAND has restored the default action. Preserve signal exit status.
+    if (raise(signal_number) != 0) {
+        _exit(128 + signal_number);
+    }
 }
 
 static void install(int signal_number) {
@@ -154,14 +154,20 @@ static void install(int signal_number) {
 }
 
 __attribute__((constructor)) static void openidea_crash_capture_init(void) {
-    const char *path = getenv("OPENIDEA_CRASH_LOG");
-    if (path && *path) {
-        crash_fd = (int)syscall(
-            SYS_openat, AT_FDCWD, path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    char executable[4096];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+    if (length < 0 || length >= (ssize_t)sizeof(executable) - 1) {
+        return;
     }
-    if (crash_fd < 0) {
-        crash_fd = (int)syscall(SYS_dup, STDERR_FILENO);
+    executable[length] = '\0';
+    const char *basename = strrchr(executable, '/');
+    if (!basename || strcmp(basename + 1, "WebKitWebProcess") != 0) {
+        return;
     }
+
+    // Resolve lazy libgcc/unwinder dependencies during normal execution.
+    void *warmup[1];
+    backtrace(warmup, 1);
 
     static char altstack[64 * 1024];
     stack_t stack;
@@ -177,4 +183,8 @@ __attribute__((constructor)) static void openidea_crash_capture_init(void) {
     install(SIGFPE);
     install(SIGSYS);
     install(SIGTRAP);
+
+    raw_text(STDERR_FILENO, "openidea crash-capture ready: WebKitWebProcess pid=");
+    raw_number(STDERR_FILENO, (long)getpid());
+    raw_text(STDERR_FILENO, "\n");
 }

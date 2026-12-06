@@ -26,6 +26,7 @@ done
 if [[ "$usable_gpu" == false || ${LIBGL_ALWAYS_SOFTWARE:-0} == 1 ]]; then
   export LIBGL_ALWAYS_SOFTWARE=1
   export GALLIUM_DRIVER=llvmpipe
+  export WEBKIT_DISABLE_DMABUF_RENDERER=1
   if [ -d "$usr/lib/dri" ]; then
     export LIBGL_DRIVERS_PATH="$usr/lib/dri"
     export __EGL_VENDOR_LIBRARY_DIRS="$usr/share/glvnd/egl_vendor.d"

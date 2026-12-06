@@ -30,7 +30,7 @@ GIO_EXTRA_MODULES="$appdir/usr/lib/gio/modules" \
 XDG_DATA_DIRS="$appdir/usr/share:/usr/local/share:/usr/share" \
 LIBGL_DRIVERS_PATH="$appdir/usr/lib/dri" \
 __EGL_VENDOR_LIBRARY_DIRS="$appdir/usr/share/glvnd/egl_vendor.d" \
-LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe WEBKIT_DISABLE_DMABUF_RENDERER=1 \
   python3 /validation/check-runtime.py "$scratch/tls-cert.pem" "$scratch/tls-key.pem" | tee -a "$1/validation.txt"
 export OPENIDEA_VALIDATION_DIR="$1"
 export OPENIDEA_VALIDATION_ASSET="$asset"

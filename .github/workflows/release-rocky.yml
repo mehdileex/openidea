@@ -208,6 +208,8 @@ jobs:
             /validation-output/frontend.txt
             /validation-output/wizard.png
             /validation-output/wizard.txt
+            /validation-output/project-*.png
+            /validation-output/project-*.txt
           if-no-files-found: warn
 
   publish:

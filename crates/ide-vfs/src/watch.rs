@@ -77,6 +77,11 @@ impl Watcher {
         Self::start_with(root, excludes, sink, on_change, WatchMode::default())
     }
 
+    /// Project index watches register each eligible directory individually.
+    pub fn start_project(root: &Path, excludes: Vec<String>, sink: SharedSink, on_change: OnChange) -> IdeResult<Self> {
+        Self::start_filtered(root, excludes, sink, on_change, WatchMode::PerDirectory, true)
+    }
+
     pub fn start_with(
         root: &Path,
         excludes: Vec<String>,
@@ -84,8 +89,20 @@ impl Watcher {
         on_change: OnChange,
         mode: WatchMode,
     ) -> IdeResult<Self> {
+        Self::start_filtered(root, excludes, sink, on_change, mode, false)
+    }
+
+    fn start_filtered(
+        root: &Path,
+        excludes: Vec<String>,
+        sink: SharedSink,
+        on_change: OnChange,
+        mode: WatchMode,
+        project_index: bool,
+    ) -> IdeResult<Self> {
         let root = dunce::canonicalize(root)?;
-        let filter = EventFilter::new(root.clone(), &excludes);
+        let mut filter = EventFilter::new(root.clone(), &excludes);
+        filter.project_index = project_index;
         let shared = filter.excludes.clone();
         let rules = filter.gitignore.clone();
         let emit: Emit = Arc::new(move |batch: &FsBatch| {
@@ -309,6 +326,9 @@ fn queue_changes(filter: &EventFilter, event: &Event, out: &mut QueuedChanges) {
     // `batch_detailed` needs the event to reload repo-level ignore rules. Keep it queued;
     // classification at batch time still drops it from the reported paths.
     let mut classify = |path: &Path, change: Change| {
+        if filter.pruned_entry(path) {
+            return;
+        }
         if path.ends_with(".git/info/exclude") {
             out.push(path.to_path_buf(), PathChange::Change(change));
         } else {
@@ -800,6 +820,7 @@ fn merge(prev: Option<Change>, next: Change) -> Change {
 
 #[derive(Clone)]
 pub(crate) struct EventFilter {
+    project_index: bool,
     root: PathBuf,
     excludes: SharedExcludes,
     gitignore: Arc<GitignoreStack>,
@@ -808,6 +829,7 @@ pub(crate) struct EventFilter {
 impl EventFilter {
     pub fn new(root: PathBuf, excludes: &[String]) -> Self {
         Self {
+            project_index: false,
             gitignore: Arc::new(GitignoreStack::new(&root)),
             excludes: Arc::new(RwLock::new(ExcludeMatcher::new(excludes))),
             root,
@@ -883,6 +905,9 @@ impl EventFilter {
     }
 
     fn should_watch_dir_inner(&self, dir: &Path, parent_ok: bool) -> bool {
+        if self.project_index && ide_core::ignored::pruned_project_dir(&self.root, dir) {
+            return false;
+        }
         let Ok(rel) = dir.strip_prefix(&self.root) else { return false };
         if rel.as_os_str().is_empty() {
             return true;
@@ -905,7 +930,8 @@ impl EventFilter {
     /// index-only routing as ignored paths reported by the OS.
     fn report_discovered(&self, path: &Path, is_dir: bool, found: &mut FsBatch) {
         let Ok(rel) = path.strip_prefix(&self.root) else { return };
-        if Self::git_internal(rel).is_some()
+        if (self.project_index && is_dir && ide_core::ignored::pruned_project_dir(&self.root, path))
+            || Self::git_internal(rel).is_some()
             || self.excludes.read().is_excluded(rel)
             || crate::encoding::is_atomic_temp(path)
         {
@@ -918,7 +944,17 @@ impl EventFilter {
         }
     }
 
+    fn pruned_entry(&self, path: &Path) -> bool {
+        self.project_index
+            && ide_core::ignored::pruned_project_dir(&self.root, path)
+            && (path.parent().is_some_and(|p| ide_core::ignored::pruned_project_dir(&self.root, p))
+                || path.symlink_metadata().is_ok_and(|m| m.is_dir()))
+    }
+
     fn classify(&self, path: &Path, change: Change, out: &mut BTreeMap<PathBuf, Change>) {
+        if self.pruned_entry(path) {
+            return;
+        }
         let rel = match path.strip_prefix(&self.root) {
             Ok(rel) if rel.as_os_str().is_empty() => return,
             Ok(rel) => Some(rel),
@@ -979,7 +1015,8 @@ impl EventFilter {
         let rule_events = events
             .clone()
             .filter(|e| matches!(e.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)));
-        for path in rule_events.clone().flat_map(|e| &e.paths) {
+        let rule_paths = rule_events.flat_map(|e| &e.paths).filter(|p| !self.pruned_entry(p));
+        for path in rule_paths.clone() {
             let name = path.file_name().and_then(|n| n.to_str());
             if matches!(name, Some(".gitignore" | ".ignore"))
                 && let Some(dir) = path.parent()
@@ -988,7 +1025,7 @@ impl EventFilter {
                 rule_dirs.insert(dir.to_path_buf());
             }
         }
-        if rule_events.flat_map(|e| &e.paths).any(|p| p.ends_with(".git/info/exclude")) {
+        if rule_paths.into_iter().any(|p| p.ends_with(".git/info/exclude")) {
             self.gitignore.reload_repo_level();
             rule_dirs.insert(self.root.clone());
         }
@@ -2038,6 +2075,30 @@ mod tests {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             exhausted: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn project_watches_prune_dependencies_before_native_and_poll_registration() {
+        for polled in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let mut state = quiet_directory_state(&root, polled);
+            state.filter.project_index = true;
+            for path in ["pkg/vendor/deep", "pkg/var/cache/deep", "pkg/vendorized", "pkg/var/cacheable", "src"] {
+                std::fs::create_dir_all(root.join(path)).unwrap();
+            }
+            state.watch_tree(&root, false, &mut FsBatch::default());
+            let rules_event = ev(EventKind::Create(CreateKind::File), vec![root.join("pkg/vendor/.gitignore")]);
+            let (batch, rule_dirs) = state.filter.batch_detailed(&[rules_event]);
+            assert!(batch.is_empty() && rule_dirs.is_empty());
+            let watched = state.watched.lock();
+            for path in ["pkg/vendor", "pkg/vendor/deep", "pkg/var/cache", "pkg/var/cache/deep"] {
+                assert!(!watched.contains(&root.join(path)), "{path}");
+            }
+            for path in ["pkg/vendorized", "pkg/var/cacheable", "src"] {
+                assert!(watched.contains(&root.join(path)), "{path}");
+            }
         }
     }
 

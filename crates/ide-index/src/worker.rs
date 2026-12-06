@@ -1115,16 +1115,19 @@ impl Shared {
         let mut seen = HashSet::new();
         let mut by_dir: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
         for path in changed {
+            if filter.is_excluded(&path) {
+                continue;
+            }
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
             let Ok(path) = dunce::canonicalize(&path) else { continue };
             if !filter.contains(&path) || !seen.insert(path.clone()) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
             if filter.is_excluded(&path) {
                 continue;
             }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
             if meta.is_dir() {
                 files.extend(filter.walk(&path, &self.cancelled));
             } else if meta.is_file()

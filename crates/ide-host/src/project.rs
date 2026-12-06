@@ -562,7 +562,7 @@ impl Host {
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
-            Watcher::start(
+            Watcher::start_project(
                 &root.clone(),
                 excludes.clone(),
                 sink.clone(),
@@ -810,6 +810,7 @@ impl Host {
             .filter_map(|r| {
                 let globs = root_globs(&settings.effective(), &member_excludes.read(), r);
                 let w = content_root_watcher(
+                    &root,
                     r,
                     globs.as_deref().unwrap_or(&excludes),
                     &sink,
@@ -2079,6 +2080,7 @@ impl Project {
                 continue;
             }
             if let Some(w) = content_root_watcher(
+                &self.root,
                 &r,
                 &self.exclude_globs_in(&r),
                 &self.sink,
@@ -2437,6 +2439,7 @@ impl Project {
 
 #[allow(clippy::too_many_arguments)]
 fn content_root_watcher(
+    project: &Path,
     dir: &Path,
     excludes: &[String],
     sink: &SharedSink,
@@ -2450,7 +2453,12 @@ fn content_root_watcher(
     let (kotlin_bridge, phpstan) = (kotlin_bridge.cloned(), phpstan.cloned());
     let (index, documents, history, lsp) = (index.clone(), documents.clone(), history.clone(), lsp.clone());
     let (root, events) = (dir.to_path_buf(), sink.clone());
-    Watcher::start(
+    if ide_core::ignored::pruned_project_dir(project, dir)
+        || dunce::canonicalize(dir).is_ok_and(|p| ide_core::ignored::pruned_project_dir(project, &p))
+    {
+        return None;
+    }
+    Watcher::start_project(
         dir,
         excludes.to_vec(),
         sink.clone(),

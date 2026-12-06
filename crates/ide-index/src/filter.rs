@@ -7,6 +7,7 @@
 //! (including project-model outputs and dependencies) are not walked at all.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use ide_core::ignored::pruned_project_dir;
 use ignore::{WalkBuilder, WalkState};
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -40,6 +41,9 @@ struct ExtraRoot {
 /// An ignored folder can be an explicit content root with its own ignore rules,
 /// promoting its files from filename-only entries to indexable content.
 pub fn walk_skips(root: &Path, dir: &Path) -> bool {
+    if pruned_project_dir(root, dir) {
+        return true;
+    }
     if dir == root || !dir.starts_with(root) || !dir.is_dir() {
         return false;
     }
@@ -126,7 +130,13 @@ impl PathFilter {
         let excludes = glob_set(exclude_globs);
         let mut extra: Vec<ExtraRoot> = Vec::new();
         for r in &extra_roots.folders {
+            if pruned_project_dir(root, r) {
+                continue;
+            }
             let path = dunce::canonicalize(r).unwrap_or_else(|_| r.clone());
+            if pruned_project_dir(root, &path) {
+                continue;
+            }
             // A folder inside the root is a root of its own only when the root's walk skips it.
             let inside = path.starts_with(root) && !walk_skips(root, &path);
             let nested = (extra_roots.include_root && (inside || root.starts_with(&path)))
@@ -159,7 +169,7 @@ impl PathFilter {
     /// Stable fingerprint of the persisted-scope configuration; a start-up
     /// snapshot is only trusted when this still matches.
     pub(crate) fn stamp(&self) -> String {
-        let mut stamp = format!("ignored_folders=names\ninclude_root={}\n", self.config.0.include_root);
+        let mut stamp = format!("ignored_folders=names;prune_vendor_var_cache=1\ninclude_root={}\n", self.config.0.include_root);
         for folder in &self.config.0.folders {
             stamp.push_str(&folder.to_string_lossy());
             stamp.push('\n');
@@ -259,6 +269,9 @@ impl PathFilter {
     /// Git-ignore rules classify files as filename-only, not excluded.
     pub(crate) fn is_excluded(&self, path: &Path) -> bool {
         let Some((base, _)) = self.base_of(path) else { return true };
+        if path.parent().is_some_and(|dir| pruned_project_dir(base, dir)) {
+            return true;
+        }
         let rel = path.strip_prefix(base).map(rel_string).unwrap_or_default();
         if rel.is_empty() {
             return true;
@@ -284,15 +297,24 @@ impl PathFilter {
     /// inside another root are walked separately, with their own ignore rules.
     fn walker(&self, dir: &Path) -> Option<WalkBuilder> {
         let (root, _) = self.base_of(dir)?;
-        if dir != root && self.is_excluded(dir) {
-            return None;
+        if dir != root {
+            if pruned_project_dir(root, dir) || self.is_excluded(dir) {
+                return None;
+            }
+            // A reconciliation may start at an alias; a subtree walk treats its
+            // starting path differently from symlink entries encountered below it.
+            let resolved = dunce::canonicalize(dir).ok()?;
+            if !resolved.starts_with(root) || pruned_project_dir(root, &resolved) {
+                return None;
+            }
         }
         let excludes = self.excludes_of(root).clone();
         let root = root.to_path_buf();
         let extra: Vec<PathBuf> = self.extra.iter().filter(|e| e.path != dir).map(|e| e.path.clone()).collect();
         let mut builder = WalkBuilder::new(dir);
         builder.standard_filters(false).follow_links(false).filter_entry(move |e| {
-            !Self::skip_name(&e.file_name().to_string_lossy())
+            !(e.file_type().is_some_and(|t| t.is_dir()) && pruned_project_dir(&root, e.path()))
+                && !Self::skip_name(&e.file_name().to_string_lossy())
                 && !glob_excluded(&excludes, &root, e.path())
                 && !extra.iter().any(|r| e.path() == r)
         });
@@ -414,6 +436,22 @@ mod tests {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "x").unwrap();
+    }
+
+    #[test]
+    fn nested_content_root_cannot_reintroduce_a_pruned_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        touch(&root, "pkg/var/cache/member/hidden.rs");
+        touch(&root, "pkg/src/visible.rs");
+        let roots = crate::IndexRoots {
+            include_root: false,
+            folders: vec![root.join("pkg/var/cache/member"), root.join("pkg/src")],
+            excludes: Default::default(),
+        };
+        let filter = PathFilter::new(&root, &roots, &[]);
+        assert_eq!(filter.roots().map(Path::to_owned).collect::<Vec<_>>(), [root.join("pkg/src")]);
+        assert!(filter.is_excluded(&root.join("pkg/var/cache/member/hidden.rs")));
     }
 
     #[test]

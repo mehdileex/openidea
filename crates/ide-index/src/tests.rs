@@ -142,6 +142,29 @@ fn indexes_files_and_symbols_honouring_excludes() {
 }
 
 #[test]
+fn project_index_prunes_dependency_and_cache_directories() {
+    let fx = Fixture::new(&[
+        ("vendor/a/hidden.rs", "fn hidden() {}"),
+        ("pkg/var/cache/deep/hidden.rs", "fn hidden() {}"),
+        ("pkg/vendor/hidden.rs", "fn hidden() {}"),
+        ("src/visible.rs", "fn normal_source() {}"),
+        ("vendorized/visible.rs", "fn vendorized_source() {}"),
+        ("var/cacheable/visible.rs", "fn cacheable_source() {}"),
+        ("src/cache/visible.rs", "fn cache_source() {}"),
+    ]);
+    let idx = fx.open();
+    assert_eq!(files(&idx, "visible.rs").len(), 4);
+    assert_eq!(symbols(&idx, "normal_source", SymbolFilter::All), ["normal_source"]);
+    assert!(files(&idx, "hidden.rs").is_empty());
+    let hidden = fx.write("pkg/var/cache/new.rs", "fn forbidden_symbol() {}");
+    let visible = fx.write("pkg/src/new.rs", "fn fresh_source() {}");
+    idx.update(&[hidden, visible, fx.root.join("vendor")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(files(&idx, "new.rs"), ["pkg/src/new.rs"]);
+    assert!(symbols(&idx, "forbidden_symbol", SymbolFilter::All).is_empty());
+}
+
+#[test]
 fn counts_file_extensions_most_common_first() {
     let fx = Fixture::new(&[
         ("src/a.rs", "fn a() {}\n"),
@@ -964,9 +987,19 @@ fn incremental_symbols_resolve_symlink_ancestors_before_scope_checks() {
     std::os::unix::fs::symlink(&outside, fx.root.join("escape")).unwrap();
     std::os::unix::fs::symlink(fx.root.join("src"), fx.root.join("alias")).unwrap();
     let idx = fx.open();
-    idx.update(&[fx.root.join("escape/secret.rs"), fx.root.join("alias/inside.rs")], &[]);
+    fx.write("vendor/package/blocked.rs", "fn blocked_symbol() {}");
+    std::os::unix::fs::symlink(fx.root.join("vendor"), fx.root.join("dependency_alias")).unwrap();
+    idx.update(
+        &[
+            fx.root.join("escape/secret.rs"),
+            fx.root.join("alias/inside.rs"),
+            fx.root.join("dependency_alias/package/blocked.rs"),
+        ],
+        &[],
+    );
     assert!(idx.wait_idle(WAIT));
     assert!(symbols(&idx, "secret_symbol", SymbolFilter::All).is_empty());
+    assert!(files(&idx, "blocked.rs").is_empty());
     let inside = idx.find_symbols("inside_symbol", SymbolFilter::All, 10);
     assert_eq!(inside.len(), 1);
     assert_eq!(inside[0].path.0, fx.root.join("src/inside.rs"));

@@ -4,6 +4,32 @@
 
 use std::path::Path;
 
+/// Directories pruned from IDE project indexing and its filesystem watches.
+pub fn pruned_project_dir(root: &Path, dir: &Path) -> bool {
+    let Ok(relative) = dir.strip_prefix(root) else { return false };
+    let mut after_var = false;
+    for part in relative.components() {
+        let name = part.as_os_str();
+        if name == "vendor" || (after_var && name == "cache") {
+            return true;
+        }
+        after_var = name == "var";
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn prunes_only_matching_project_relative_directory_components() {
+    let root = Path::new("checkout/vendor/independent-project");
+    for dir in ["vendor", "pkg/vendor/lib", "pkg/var/cache", "var/cache/dev"] {
+        assert!(pruned_project_dir(root, &root.join(dir)), "{dir}");
+    }
+    for dir in ["", "src", "vendorized", "pkg/var/cacheable", "src/cache", "var/src/cache"] {
+        assert!(!pruned_project_dir(root, &root.join(dir)), "{dir}");
+    }
+}
+
 /// Whether `dir` lies in a Git (or jj) working tree: it or an ancestor holds `.git` / `.jj`.
 ///
 /// Walkers pass it to `ignore::WalkBuilder::require_git`: inside a repository, `.gitignore`

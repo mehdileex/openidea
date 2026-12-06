@@ -28,6 +28,36 @@ test -x "$appdir/usr/libexec/webkit2gtk-4.1/WebKitWebProcess"
 test -x "$appdir/usr/libexec/webkit2gtk-4.1/WebKitNetworkProcess"
 test -f "$appdir/usr/lib/libstdc++.so.6"
 test -f "$appdir/usr/lib/libgcc_s.so.1"
+test -x "$appdir/usr/libexec/webkit2gtk-4.1/jsc"
+
+echo "### JavaScriptCore JIT/WASM self-test" | tee -a "$output/validation.txt"
+LD_LIBRARY_PATH="$appdir/usr/lib" "$appdir/usr/libexec/webkit2gtk-4.1/jsc" \
+  /validation/jsc-self-test.js | tee -a "$output/validation.txt"
+grep -q '^JSC_SELFTEST_OK$' "$output/validation.txt" || {
+  echo "the bundled JavaScriptCore failed its JIT/WASM self-test" >&2
+  exit 1
+}
+
+# The payload must name the exact checkout that produced it, and the packaged
+# launcher must be the one in that checkout (it is never part of the app cache).
+provenance="$appdir/usr/share/openidea/provenance.json"
+test -f "$provenance"
+cat "$provenance" | tee -a "$output/validation.txt"
+cp "$provenance" "$output/provenance.json"
+if [[ -f /validation-expected-commit ]]; then
+  expected=$(tr -d '[:space:]' < /validation-expected-commit)
+  actual=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$provenance")
+  [[ "$actual" == "$expected" ]] || {
+    echo "provenance commit $actual does not match the checked-out $expected" >&2
+    exit 1
+  }
+fi
+if [[ -f /validation/openidea-launch.sh ]]; then
+  cmp -s "$appdir/AppRun" /validation/openidea-launch.sh || {
+    echo "the packaged AppRun is not the checked-out launcher" >&2
+    exit 1
+  }
+fi
 
 python3 /validation/check-elf.py "$asset" "$appdir" | tee -a "$output/validation.txt"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \

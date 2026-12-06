@@ -10,7 +10,8 @@ mappings by soname, and fails on:
 * any mapping from the build-time prefix (`/opt/openidea-webkit`);
 * any process mapping files from a different AppImage extraction;
 * a non-kernel host library that is not an explicitly expected host module
-  (glibc, NSS, AT-SPI, input methods, driver blobs).
+  (glibc, NSS, AT-SPI, input methods, driver blobs) is reported, and any such
+  host library whose soname is also bundled is a hard failure.
 
 Usage: check-runtime-map.py <app-pid>
 
@@ -210,14 +211,16 @@ def main() -> None:
         singletons[soname] = len(unique)
         if len(unique) > 1:
             failures.append(f"{soname} has {len(unique)} providers")
-        if len(unique) == 1 and not unique.pop().startswith(expected + "/"):
-            failures.append(f"{soname} resolves outside the AppImage")
+        if len(unique) == 1:
+            provider = next(iter(unique))
+            if not os.path.realpath(provider).startswith(expected + "/"):
+                failures.append(f"{soname} resolves outside the AppImage")
     if webkit_processes == 0:
         failures.append("no WebKit process is running")
 
     ui_env = environment(root)
     ld_path = ui_env.get("LD_LIBRARY_PATH", "")
-    if ld_path != os.path.join(expected, "usr/lib"):
+    if os.path.realpath(ld_path) != os.path.join(expected, "usr/lib"):
         failures.append(f"LD_LIBRARY_PATH is {ld_path!r}, not the bundled usr/lib")
 
     print(

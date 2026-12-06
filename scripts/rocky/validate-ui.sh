@@ -280,6 +280,13 @@ for pid in $renderers; do
 done
 pass "Renderer sandbox" "seccomp, NoNewPrivs and nested PID namespace"
 
+# The live process tree must load one copy of each bundled runtime from the
+# AppImage; a host GLib/GTK/WebKit would explain renderer aborts.
+if ! python3 /validation/check-runtime-map.py "$owner" | tee -a validation.txt; then
+  fail "Runtime library map" "a bundled library resolved outside the AppImage or has duplicate providers"
+fi
+pass "Runtime library map" "one in-AppImage provider per bundled soname; no host leakage"
+
 # A second file in the same project, then the other editors.
 open_target "$fixture/Meadow.txt"
 await_text 'SECOND MEADOW' project-second || fail "Multiple editor tabs" "second file did not render"

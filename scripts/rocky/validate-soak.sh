@@ -137,6 +137,11 @@ open_ms=$(( $(date +%s%3N) - opened ))
 echo "Large project opened and rendered in $open_ms ms" | tee -a "$perf"
 pass "Large project open" "$files files; marker rendered in $open_ms ms"
 
+if ! python3 /validation/check-runtime-map.py "$owner" | tee -a "$perf"; then
+  fail "Runtime library map" "a bundled library resolved outside the AppImage or has duplicate providers"
+fi
+pass "Runtime library map" "one in-AppImage provider per bundled soname; no host leakage"
+
 # Wait for indexing to settle: idle CPU must fall below 20% of one core.
 settled=0
 for ((attempt = 1; attempt <= 40; attempt++)); do

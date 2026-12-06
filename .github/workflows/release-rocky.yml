@@ -134,7 +134,7 @@ jobs:
         id: application
         run: |
           fingerprint=$(git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -r HEAD | awk -F '\t' '
-            $2 !~ /^(scripts\/rocky\/|\.github\/workflows\/|src-tauri\/scripts\/openidea-launch\.sh$)/ {print}
+            $2 !~ /^(scripts\/rocky\/|\.github\/workflows\/|src-tauri\/scripts\/openidea-launch\.sh$|OPENIDEA-HANDOFF\.md$)/ {print}
           ' | sha256sum | cut -d ' ' -f 1)
           engine=$(sha256sum scripts/rocky/build-webkit.sh scripts/rocky/relocate-webkit.py scripts/rocky/icu-67.patch | sha256sum | cut -d ' ' -f 1)
           echo "key=rocky98-application-1-$fingerprint-$engine" >> "$GITHUB_OUTPUT"
@@ -189,6 +189,8 @@ jobs:
       - name: Check ELF dependencies and render the IDE with the sandbox enabled
         run: |
           cp -a scripts/rocky /validation
+          printf '%s\n' "$GITHUB_SHA" > /validation-expected-commit
+          cp src-tauri/scripts/openidea-launch.sh /validation/openidea-launch.sh
           useradd --create-home rocky-test
           chown -R rocky-test:rocky-test /validation-output
           if ! runuser -u rocky-test -- bash /validation/validate.sh /validation-output; then
@@ -204,6 +206,7 @@ jobs:
           path: |
             /validation-output/screenshot.png
             /validation-output/validation.txt
+            /validation-output/provenance.json
             /validation-output/matrix.txt
             /validation-output/startup.log
             /validation-output/frontend.txt
@@ -251,6 +254,8 @@ jobs:
           OPENIDEA_SOAK_MINUTES: "30"
         run: |
           cp -a scripts/rocky /validation
+          printf '%s\n' "$GITHUB_SHA" > /validation-expected-commit
+          cp src-tauri/scripts/openidea-launch.sh /validation/openidea-launch.sh
           useradd --create-home rocky-test
           chown -R rocky-test:rocky-test /validation-output
           if ! runuser -u rocky-test -- bash /validation/validate.sh /validation-output; then
@@ -265,12 +270,57 @@ jobs:
           name: rocky98-soak-evidence
           path: |
             /validation-output/validation.txt
+            /validation-output/provenance.json
             /validation-output/matrix.txt
             /validation-output/perf.txt
             /validation-output/startup.log
             /validation-output/soak-*.png
             /validation-output/soak-*.txt
           if-no-files-found: warn
+
+  diagnostic:
+    needs: build
+    # A small, self-contained capture kit for the real VDI. It runs the shipped
+    # AppImage unchanged and never disables the sandbox.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: quay.io/rockylinux/rockylinux:9.8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the compiler
+        run: |
+          dnf -y install gcc tar gzip coreutils
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Build the crash-capture preload and package the kit
+        run: |
+          work=$(mktemp -d)
+          install -d "$work/openidea-vdi-diagnostic"
+          gcc -O2 -g -fPIC -shared -fno-omit-frame-pointer \
+            -o "$work/openidea-vdi-diagnostic/crash-capture.so" \
+            scripts/rocky/vdi/crash-capture.c
+          install -m755 scripts/rocky/vdi/diagnose.sh "$work/openidea-vdi-diagnostic/diagnose.sh"
+          install -m644 scripts/rocky/vdi/README.md "$work/openidea-vdi-diagnostic/README.md"
+          cat > "$work/openidea-vdi-diagnostic/manifest.txt" <<EOF
+          commit=$(git rev-parse HEAD)
+          tree=$(git ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1)
+          workflow_run=${GITHUB_RUN_ID}
+          built_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+          tar -czf openidea-vdi-diagnostic.tar.gz -C "$work" openidea-vdi-diagnostic
+          sha256sum openidea-vdi-diagnostic.tar.gz > openidea-vdi-diagnostic.tar.gz.sha256
+          tar -tzf openidea-vdi-diagnostic.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocky98-vdi-diagnostic
+          path: |
+            openidea-vdi-diagnostic.tar.gz
+            openidea-vdi-diagnostic.tar.gz.sha256
+          if-no-files-found: error
 
   publish:
     if: github.repository == 'mehdileex/openidea' && github.ref_type == 'tag'

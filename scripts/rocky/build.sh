@@ -134,6 +134,25 @@ for loader in "$usr"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do
 done
 test -x "$appdir/AppRun"
 
+# Prove which source the payload came from. The application cache key cannot
+# cover packaging-time scripts, so this manifest is checked against the
+# checkout during validation.
+mkdir -p "$usr/share/openidea"
+commit=$(git rev-parse HEAD)
+tree=$(git ls-tree -r HEAD | sha256sum | cut -d ' ' -f 1)
+launch=$(sha256sum src-tauri/scripts/openidea-launch.sh | cut -d ' ' -f 1)
+dirty=false
+git diff-index --quiet HEAD -- || dirty=true
+cat > "$usr/share/openidea/provenance.json" <<EOF
+{
+  "commit": "$commit",
+  "tracked_tree_sha256": "$tree",
+  "launch_script_sha256": "$launch",
+  "source_dirty": $dirty,
+  "built_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+
 output="$root/scripts/release"
 mkdir -p "$output"
 app_version=$(jq -er .version src-tauri/tauri.conf.json)

@@ -138,8 +138,11 @@ static void on_fatal_signal(int signal_number, siginfo_t *info, void *context) {
     backtrace_symbols_fd(frames, count, fd);
     raw_text(fd, "=== end openidea crash-capture ===\n");
 
-    // SA_RESETHAND has restored the default action. Preserve signal exit status.
-    if (raise(signal_number) != 0) {
+    // JavaScriptCore may call this handler through its own signal dispatcher.
+    // Restore the default explicitly before re-raising through the kernel.
+    struct sigaction action = { .sa_handler = SIG_DFL };
+    sigemptyset(&action.sa_mask);
+    if (sigaction(signal_number, &action, NULL) != 0 || raise(signal_number) != 0) {
         _exit(128 + signal_number);
     }
 }

@@ -1,0 +1,122 @@
+name: Rocky renderer baseline
+
+on:
+  push:
+    branches: [fix/rocky9-vdi-stability]
+    paths: [.github/workflows/rocky-renderer-baseline.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  reproduce:
+    if: github.repository == 'mehdileex/openidea'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    container:
+      image: quay.io/rockylinux/rockylinux:9.8
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          dnf -y install epel-release
+          dnf -y install python3 gcc git shadow-utils procps-ng dbus-daemon at-spi2-core \
+            xorg-x11-server-Xvfb xorg-x11-xauth xdotool ImageMagick tesseract tesseract-langpack-eng
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: openidea-rocky98
+          run-id: 47672100792
+          github-token: ${{ github.token }}
+          path: /baseline
+      - name: Open a one-file project in the exact VDI baseline on native x86_64
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.34'
+          cd /baseline
+          app=openidea-0.1.57-rocky.1-x86_64.AppImage
+          echo "8485091af77cff6e5d3e4d567e320be29e92b49cad8fcaa9d6eabef230aa4273  $app" | sha256sum -c
+          chmod +x "$app"
+          install -m755 "$GITHUB_WORKSPACE/scripts/rocky/vdi/diagnose.sh" /baseline/diagnose.sh
+          gcc -O2 -g -shared -fPIC -fno-omit-frame-pointer -Wall -Wextra -Werror \
+            -o /baseline/crash-capture.so "$GITHUB_WORKSPACE/scripts/rocky/vdi/crash-capture.c"
+          useradd -m rocky-test
+          install -d -o rocky-test -g rocky-test /baseline-evidence
+          cat > /baseline/probe.sh <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd /baseline-evidence
+          export XDG_RUNTIME_DIR="$(mktemp -d)" OPENIDEA_DIAGNOSTIC_TIMEOUT=100 OPENIDEA_DIAGNOSTIC_NO_TAR=1
+          ulimit -c 0
+          baseline=/baseline/openidea-0.1.57-rocky.1-x86_64.AppImage
+          bash /baseline/diagnose.sh "$baseline" "$PWD/diagnostic" > diagnostic-console.txt 2>&1 &
+          capture=$!
+          trap 'kill -TERM "$capture" 2>/dev/null || true; wait "$capture" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+
+          window=
+          for attempt in $(seq 1 50); do
+            window=$(xdotool search --onlyvisible --name '^OpenIDEA' 2>/dev/null | tail -1 || true)
+            if [[ -n "$window" ]]; then
+              import -window "$window" welcome.png
+              tesseract welcome.png stdout 2>/dev/null > welcome.txt
+              grep -Fqi 'New Project' welcome.txt && break
+            fi
+            sleep 1
+          done
+          grep -Fqi 'New Project' welcome.txt
+          grep -Fq 'crash-capture ready: WebKitWebProcess' diagnostic/application.log
+          renderer=$(pgrep -u "$(id -u)" -x WebKitWebProces | head -1)
+          cp "/proc/$renderer/status" initial-renderer-status.txt
+          grep -Eq '^Seccomp:[[:space:]]*2$' initial-renderer-status.txt
+          grep -Eq '^NoNewPrivs:[[:space:]]*1$' initial-renderer-status.txt
+          grep -Eq '^NSpid:[[:space:]]+[0-9]+[[:space:]]+[0-9]+' initial-renderer-status.txt
+
+          mkdir fixture
+          printf 'ROCKY BASELINE MARKER\n' > fixture/Marker.txt
+          work=( "$PWD"/diagnostic/runtime.* )
+          [[ ${#work[@]} == 1 && -d "${work[0]}" ]]
+          env XDG_CONFIG_HOME="${work[0]}/profile/config" XDG_DATA_HOME="${work[0]}/profile/data" \
+            XDG_CACHE_HOME="${work[0]}/profile/cache" XDG_STATE_HOME="${work[0]}/profile/state" \
+            "${work[0]}/squashfs-root/AppRun" --cli "$PWD/fixture" "$PWD/fixture/Marker.txt" >> cli.log 2>&1
+          for attempt in $(seq 1 35); do
+            import -window "$window" editor.png
+            tesseract editor.png stdout 2>/dev/null > editor.txt
+            if grep -Fqi 'Trust and Open' editor.txt; then
+              xdotool windowfocus --sync "$window"
+              xdotool key --clearmodifiers shift+Tab space
+            elif grep -Fqi 'ROCKY BASELINE MARKER' editor.txt; then
+              break
+            fi
+            if grep -q 'signal=SIGABRT' diagnostic/application.log; then
+              echo 'FAIL: the native baseline reproduced the renderer SIGABRT'
+              exit 1
+            fi
+            sleep 0.5
+          done
+          grep -Fqi 'ROCKY BASELINE MARKER' editor.txt
+          sleep 15
+          kill -0 "$renderer"
+          if grep -q '^=== openidea crash-capture ===' diagnostic/application.log; then
+            echo 'FAIL: the native baseline recorded a fatal renderer signal'
+            exit 1
+          fi
+          echo 'PASS: the stock build #27 renderer survived project open on native x86_64 Rocky'
+          BASH
+          runuser -u rocky-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' bash /baseline/probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rocky98-original-vdi-baseline
+          path: |
+            /baseline-evidence/*.txt
+            /baseline-evidence/*.png
+            /baseline-evidence/cli.log
+            /baseline-evidence/diagnostic/application.log
+            /baseline-evidence/diagnostic/samples.log
+            /baseline-evidence/diagnostic/environment.txt
+          if-no-files-found: warn

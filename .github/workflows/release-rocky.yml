@@ -208,6 +208,10 @@ jobs:
             fi
             exit 1
           fi
+      - name: Exercise representative IDE-managed executables on the host runtime
+        run: |
+          set -o pipefail
+          runuser -u rocky-test -- bash /validation/check-downloaded-tools.sh | tee /validation-output/downloaded-tools.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -219,6 +223,7 @@ jobs:
             /validation-output/matrix.txt
             /validation-output/startup.log
             /validation-output/frontend.txt
+            /validation-output/downloaded-tools.txt
             /validation-output/accessibility.txt
             /validation-output/welcome-plugins.png
             /validation-output/welcome-plugins.txt
@@ -348,10 +353,38 @@ jobs:
             set -e
             export XDG_RUNTIME_DIR="$(mktemp -d)"
             trap '\''rm -rf "$XDG_RUNTIME_DIR"'\'' EXIT
-            export OPENIDEA_DIAGNOSTIC_TIMEOUT=25 OPENIDEA_DIAGNOSTIC_NO_TAR=1
-            dbus-run-session -- xvfb-run -a bash "$1/diagnose.sh" /diagnostic-input/*.AppImage "$XDG_RUNTIME_DIR/evidence"
-            cp "$XDG_RUNTIME_DIR/evidence/application.log" /home/rocky-test/diagnostic.log
-            grep -q "openidea crash-capture ready: WebKitWebProcess" /home/rocky-test/diagnostic.log
+            export OPENIDEA_DIAGNOSTIC_TIMEOUT=40 OPENIDEA_DIAGNOSTIC_NO_TAR=1
+            ulimit -c 0
+            evidence="$XDG_RUNTIME_DIR/evidence"
+            dbus-run-session -- xvfb-run -a bash "$1/diagnose.sh" /diagnostic-input/*.AppImage "$evidence" &
+            diagnostic=$!
+            renderer=
+            for attempt in $(seq 1 30); do
+              if grep -q "openidea crash-capture ready: WebKitWebProcess" "$evidence/application.log" 2>/dev/null; then
+                for pid in $(pgrep -u "$(id -u)" -x WebKitWebProces || true); do
+                  exe=$(readlink "/proc/$pid/exe" || true)
+                  case "$exe" in
+                    "$evidence"/runtime.*/squashfs-root/usr/libexec/webkit2gtk-4.1/WebKitWebProcess)
+                      renderer="$pid"
+                      break
+                      ;;
+                  esac
+                done
+                [[ -z "$renderer" ]] || break
+              fi
+              sleep 1
+            done
+            if [[ -n "$renderer" ]] &&
+              grep -Eq "^Seccomp:[[:space:]]*2$" "/proc/$renderer/status" &&
+              grep -Eq "^NoNewPrivs:[[:space:]]*1$" "/proc/$renderer/status" &&
+              grep -Eq "^NSpid:[[:space:]]+[0-9]+[[:space:]]+[0-9]+" "/proc/$renderer/status"; then
+              # Explicitly injected into our diagnostic-only renderer to test delivery.
+              kill -ABRT "$renderer"
+            fi
+            wait "$diagnostic"
+            cp "$evidence/application.log" /home/rocky-test/diagnostic.log
+            grep -q "signal=SIGABRT .*rip=0x" /home/rocky-test/diagnostic.log
+            grep -q "^=== end openidea crash-capture ===$" /home/rocky-test/diagnostic.log
             if grep -Eqi "sandboxing will be disabled|failed to .*dbus-proxy" /home/rocky-test/diagnostic.log; then
               exit 1
             fi

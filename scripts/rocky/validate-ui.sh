@@ -5,7 +5,6 @@ set -euo pipefail
 
 cd "$OPENIDEA_VALIDATION_DIR"
 matrix="$OPENIDEA_VALIDATION_DIR/matrix.txt"
-: > "$matrix"
 started=$(date +%s%3N)
 export RUST_LOG="${RUST_LOG:-info},ide_host::project=info"
 unset WEBKIT_DISABLE_DMABUF_RENDERER
@@ -482,6 +481,9 @@ if kill -0 "$app" 2>/dev/null; then
   fail "Graceful shutdown" "application did not exit after closing its windows"
 fi
 wait "$app" || fail "Graceful shutdown" "the AppImage exited with nonzero status"
+if grep -Eqi 'web process terminated unexpectedly|failed to .*dbus-proxy|sandboxing will be disabled' startup.log; then
+  fail "Renderer stability" "renderer or sandbox failure during shutdown"
+fi
 trap - EXIT
 leftover=$(pgrep -x WebKitWebProces || true)
 [[ -z "$leftover" ]] || { ps -p "$leftover" -o pid,ppid,comm | tee -a validation.txt; fail "Process cleanup" "WebKit renderers survived application exit"; }

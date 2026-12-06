@@ -8,7 +8,6 @@ set -euo pipefail
 cd "$OPENIDEA_VALIDATION_DIR"
 matrix="$OPENIDEA_VALIDATION_DIR/matrix.txt"
 perf="$OPENIDEA_VALIDATION_DIR/perf.txt"
-: > "$matrix"
 : > "$perf"
 started=$(date +%s%3N)
 minutes=${OPENIDEA_SOAK_MINUTES:-30}
@@ -249,6 +248,9 @@ for ((i = 0; i < 60; i++)); do
 done
 kill -0 "$app" 2>/dev/null && fail "Soak shutdown" "application did not exit"
 wait "$app" || fail "Graceful shutdown" "the AppImage exited with nonzero status"
+if grep -Eqi 'web process terminated unexpectedly|failed to .*dbus-proxy|sandboxing will be disabled' startup.log; then
+  fail "Renderer stability" "renderer or sandbox failure during shutdown"
+fi
 trap - EXIT
 for process in WebKitWebProces WebKitNetworkPr; do
   pgrep -x "$process" >/dev/null && fail "Soak cleanup" "$process survived application exit"

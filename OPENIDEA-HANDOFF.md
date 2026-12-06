@@ -59,6 +59,19 @@ included; those files stay outside Git.
   while other checks were running; a warm browser loaded the workbench and the
   three tests were restarted with one worker.
 
+- The three browser checks passed on rerun: plugin markers, plugin
+  notifications and narrow Settings layout. Browser evidence is separate
+  from the packaged WebKit gate.
+- The release check now generates SPDX catalogs for the locked application
+  dependencies and AppDir and verifies the payload's file hashes after
+  extraction. Native qualification also exercises a pinned Ruff wheel over
+  LSP and checks the Codex app-server entry point without the AppImage's
+  library environment. Both tool probes passed in OrbStack.
+- A branch-only baseline workflow uses the verified original build #27
+  AppImage on native Rocky x86_64 to exercise project open during the newer
+  WebKit build. Its fixture is one text file and its capture is separate
+  from candidate qualification. Its result cannot certify Citrix.
+
 ## 1. Repository state
 
 | Item                      | Value                                                                         |

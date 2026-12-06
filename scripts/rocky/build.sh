@@ -162,6 +162,7 @@ if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
   [[ ${GITHUB_REF_NAME:-} == "v$app_version-rocky."* ]]
   asset="openidea-${GITHUB_REF_NAME#v}-x86_64.AppImage"
 fi
+bash scripts/rocky/generate-sbom.sh "$appdir" "$output" "$asset"
 env -u LD_LIBRARY_PATH APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
   "$work/appimagetool" --runtime-file "$work/runtime" "$appdir" "$output/$asset"
 cd "$output"

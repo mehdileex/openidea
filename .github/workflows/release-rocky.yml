@@ -165,7 +165,7 @@ jobs:
     needs: build
     # Ubuntu 24.04's runner kernel restricts nested user namespace networking.
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     container:
       image: quay.io/rockylinux/rockylinux:9.8
       options: --privileged
@@ -204,12 +204,72 @@ jobs:
           path: |
             /validation-output/screenshot.png
             /validation-output/validation.txt
+            /validation-output/matrix.txt
             /validation-output/startup.log
             /validation-output/frontend.txt
             /validation-output/wizard.png
             /validation-output/wizard.txt
+            /validation-output/markdown-preview.png
+            /validation-output/terminal.png
+            /validation-output/git-toolwindow.png
+            /validation-output/exit-dialog.png
             /validation-output/project-*.png
             /validation-output/project-*.txt
+            /validation-output/*-dialog-*.png
+            /validation-output/*-dialog-*.txt
+          if-no-files-found: warn
+
+  stress:
+    needs: build
+    # Same EL9-compatible X11 / software-rendering environment as `validate`, with
+    # the long-running soak harness instead of the short feature walkthrough.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    container:
+      image: quay.io/rockylinux/rockylinux:9.8
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install validation tools
+        run: |
+          dnf -y install epel-release
+          dnf -y install git tar binutils python3 openssl shadow-utils procps-ng coreutils \
+            findutils xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon bubblewrap \
+            xdotool ImageMagick tesseract tesseract-langpack-eng
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: openidea-rocky98
+          path: /validation-output
+      - name: Soak the exact AppImage with a 100k-file project, project switching and a 30-minute run
+        env:
+          OPENIDEA_UI_SCRIPT: /validation/validate-soak.sh
+          OPENIDEA_SOAK_MINUTES: "30"
+        run: |
+          cp -a scripts/rocky /validation
+          useradd --create-home rocky-test
+          chown -R rocky-test:rocky-test /validation-output
+          if ! runuser -u rocky-test -- bash /validation/validate.sh /validation-output; then
+            if [[ -f /validation-output/startup.log ]]; then
+              tail -100 /validation-output/startup.log
+            fi
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rocky98-soak-evidence
+          path: |
+            /validation-output/validation.txt
+            /validation-output/matrix.txt
+            /validation-output/perf.txt
+            /validation-output/startup.log
+            /validation-output/soak-*.png
+            /validation-output/soak-*.txt
           if-no-files-found: warn
 
   publish:

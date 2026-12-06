@@ -4,13 +4,31 @@
 
 use std::path::Path;
 
+/// Dependency and generated-output directories pruned from project indexing and
+/// its filesystem watches. Language servers still navigate installed dependencies;
+/// the IDE's own full-tree index and per-directory watches skip these trees.
+const PRUNED_DIR_NAMES: &[&str] = &[
+    "vendor",
+    "node_modules",
+    "bower_components",
+    ".yarn",
+    ".pnpm-store",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".gradle",
+    "target",
+];
+
 /// Directories pruned from IDE project indexing and its filesystem watches.
 pub fn pruned_project_dir(root: &Path, dir: &Path) -> bool {
     let Ok(relative) = dir.strip_prefix(root) else { return false };
     let mut after_var = false;
     for part in relative.components() {
         let name = part.as_os_str();
-        if name == "vendor" || (after_var && name == "cache") {
+        if PRUNED_DIR_NAMES.iter().any(|pruned| name == *pruned) || (after_var && name == "cache") {
             return true;
         }
         after_var = name == "var";
@@ -22,10 +40,29 @@ pub fn pruned_project_dir(root: &Path, dir: &Path) -> bool {
 #[test]
 fn prunes_only_matching_project_relative_directory_components() {
     let root = Path::new("checkout/vendor/independent-project");
-    for dir in ["vendor", "pkg/vendor/lib", "pkg/var/cache", "var/cache/dev"] {
+    for dir in [
+        "vendor",
+        "pkg/vendor/lib",
+        "pkg/var/cache",
+        "var/cache/dev",
+        "node_modules",
+        "app/node_modules/@scope/pkg",
+        "target/debug",
+        ".next/cache",
+    ] {
         assert!(pruned_project_dir(root, &root.join(dir)), "{dir}");
     }
-    for dir in ["", "src", "vendorized", "pkg/var/cacheable", "src/cache", "var/src/cache"] {
+    for dir in [
+        "",
+        "src",
+        "vendorized",
+        "pkg/var/cacheable",
+        "src/cache",
+        "var/src/cache",
+        "node_modules_backup",
+        "targeted",
+        "mytarget/debug",
+    ] {
         assert!(!pruned_project_dir(root, &root.join(dir)), "{dir}");
     }
 }

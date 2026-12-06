@@ -748,6 +748,8 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     };
     // The caller's own group first (it already shows one of its projects), then every other
     // group and single window that was open at quit. Missing folders are skipped.
+    #[cfg(target_os = "linux")]
+    let blocked = crate::webview_recovery::blocked_projects(&host.config_dir);
     let owns = |group: &ide_workspace::window_groups::SavedWindows| {
         group.projects.iter().any(|path| windows::same_saved_project(path, &root))
     };
@@ -756,6 +758,14 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         let mut labels = Vec::new();
         let mut selected = None;
         for path in &group.projects {
+            #[cfg(target_os = "linux")]
+            if !windows::same_saved_project(path, &root) && blocked.contains(path) {
+                tracing::warn!(
+                    "skipping session restore of {} after repeated renderer crashes; open it explicitly to retry",
+                    path.display()
+                );
+                continue;
+            }
             let label = if windows::same_saved_project(path, &root) {
                 Some(caller.to_owned())
             } else {

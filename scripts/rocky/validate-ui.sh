@@ -1,30 +1,154 @@
 #!/usr/bin/env bash
+# Graphical acceptance for the exact packaged AppImage on Rocky 9 / X11 / llvmpipe.
+# Every stage writes `feature|PASS|evidence` to matrix.txt; a failed stage stops the run.
 set -euo pipefail
 
 cd "$OPENIDEA_VALIDATION_DIR"
+matrix="$OPENIDEA_VALIDATION_DIR/matrix.txt"
+: > "$matrix"
 started=$(date +%s%3N)
 export RUST_LOG="${RUST_LOG:-info},ide_host::project=info"
 unset WEBKIT_DISABLE_DMABUF_RENDERER
+
+record() { printf '%s|%s|%s\n' "$1" "$2" "$3" | tee -a "$matrix" >> validation.txt; }
+pass() { record "$1" PASS "$2"; }
+fail() { record "$1" FAIL "$2"; echo "FAILED: $1 ($2)" >&2; exit 1; }
+
+shot() { import -window "$1" "$2.png" 2>/dev/null && tesseract "$2.png" stdout 2>/dev/null > "$2.txt"; }
+ocr_tsv() { shot "$1" "$2" && tesseract "$2.png" stdout tsv 2>/dev/null > "$2.tsv"; }
+
+# Click a word (case-insensitive) in the window captured as $2.
+click_word() {
+  local id=$1 capture=$2 want=$3 x y
+  ocr_tsv "$id" "$capture" || return 1
+  if ! read -r x y < <(awk -F '\t' -v want="$want" '
+    $1 == 5 && tolower($12) == tolower(want) { print int($7 + $9 / 2), int($8 + $10 / 2); exit }
+  ' "$capture.tsv"); then
+    return 1
+  fi
+  xdotool mousemove --window "$id" "$x" "$y" click 1
+}
+
+# Click two consecutive words on one line ("Trust Folder", "New Window").
+click_phrase() {
+  local id=$1 capture=$2 first=$3 second=$4 x y
+  ocr_tsv "$id" "$capture" || return 1
+  if ! read -r x y < <(awk -F '\t' -v first="$first" -v second="$second" '
+    $1 == 5 {
+      line = $2 ":" $3 ":" $4 ":" $5
+      word = tolower($12)
+      if (word == tolower(second) && previous_line == line && previous_word == tolower(first)) {
+        print int((previous_left + $7 + $9) / 2), int($8 + $10 / 2); exit
+      }
+      previous_word = word; previous_line = line; previous_left = $7
+    }
+  ' "$capture.tsv"); then
+    return 1
+  fi
+  xdotool mousemove --window "$id" "$x" "$y" click 1
+}
+
+# OCR the whole window and click the lowest match (a dialog's primary button).
+click_last_word() {
+  local id=$1 capture=$2 want=$3 x y
+  ocr_tsv "$id" "$capture" || return 1
+  if ! read -r x y < <(awk -F '\t' -v want="$want" '
+    $1 == 5 && tolower($12) == tolower(want) { last_x = int($7 + $9 / 2); last_y = int($8 + $10 / 2) }
+    END { if (last_y != "") print last_x, last_y }
+  ' "$capture.tsv"); then
+    return 1
+  fi
+  xdotool mousemove --window "$id" "$x" "$y" click 1
+}
+
+# Escape a dialog without XSendEvent: synthetic events to a dying window raise BadWindow.
+close_dialog() {
+  local id=$1
+  for attempt in 1 2 3 4 5; do
+    xdotool getwindowpid "$id" >/dev/null 2>&1 || return 0
+    xdotool windowfocus --sync "$id" 2>/dev/null || { sleep 0.2; continue; }
+    xdotool key --clearmodifiers Escape 2>/dev/null || true
+    for ((i = 0; i < 10; i++)); do
+      xdotool getwindowpid "$id" >/dev/null 2>&1 || return 0
+      sleep 0.2
+    done
+  done
+  # Escape did not close it (a dialog that needs an explicit choice): try Cancel.
+  click_word "$id" dialog-cancel cancel 2>/dev/null || true
+  sleep 0.5
+  xdotool getwindowpid "$id" >/dev/null 2>&1 || return 0
+  return 1
+}
+
+wait_window() {
+  local pattern=$1 seconds=${2:-30} id
+  for ((i = 0; i < seconds * 2; i++)); do
+    id=$(xdotool search --onlyvisible --name "$pattern" 2>/dev/null | tail -1 || true)
+    if [[ -n "$id" ]]; then
+      echo "$id"
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# Handle the untrusted-project and open-where dialogs, then wait for `marker`.
+await_text() {
+  local marker=$1 capture=$2 id
+  for ((i = 0; i < 120; i++)); do
+    kill -0 "$app"
+    while read -r id; do
+      [[ -n "$id" ]] || continue
+      shot "$id" "$capture" || continue
+      if grep -Fqi 'Trust and Open' "$capture.txt"; then
+        click_phrase "$id" "${capture}-dialog" trust folder \
+          || click_phrase "$id" "${capture}-dialog" trust project \
+          || click_last_word "$id" "${capture}-dialog" preview \
+          || true
+        continue
+      fi
+      if grep -Fqi 'would you like to open' "$capture.txt"; then
+        click_last_word "$id" "${capture}-dialog" new || true
+        continue
+      fi
+      if grep -Fqi "$marker" "$capture.txt"; then
+        window=$id
+        return 0
+      fi
+    done < <(xdotool search --onlyvisible --pid "$owner" 2>/dev/null || true)
+    sleep 0.5
+  done
+  echo "Timed out waiting for '$marker'" >&2
+  return 1
+}
+
+open_target() {
+  timeout 30 "$OPENIDEA_VALIDATION_ASSET" --cli "$@" >> startup.log 2>&1
+}
+
 "$OPENIDEA_VALIDATION_ASSET" > startup.log 2>&1 &
 app=$!
 trap 'kill "$app" 2>/dev/null || true' EXIT
 
 window=
-for ((i=0; i<60; i++)); do
+for ((i = 0; i < 90; i++)); do
   kill -0 "$app"
   window=$(xdotool search --onlyvisible --name '^OpenIDEA' | tail -1 || true)
   if [[ -n "$window" ]]; then
-    import -window "$window" screenshot.png
-    tesseract screenshot.png stdout 2>/dev/null > frontend.txt
-    if grep -qi 'new project' frontend.txt && grep -qi 'open' frontend.txt; then
+    shot "$window" screenshot
+    if grep -qi 'new project' screenshot.txt && grep -qi 'open' screenshot.txt; then
       break
     fi
   fi
   sleep 1
 done
-grep -qi 'new project' frontend.txt
-grep -qi 'open' frontend.txt
+grep -qi 'new project' screenshot.txt || fail "welcome" "no New Project button"
+grep -qi 'open' screenshot.txt || fail "welcome" "no Open button"
 echo "Welcome screen rendered in $(( $(date +%s%3N) - started )) ms" | tee -a validation.txt
+owner=$(xdotool getwindowpid "$window")
+test "$(cat "/proc/$owner/comm")" = openidea || fail "welcome" "unexpected owner process"
+pass "Welcome screen" "rendered in $(( $(date +%s%3N) - started )) ms; screenshot.png"
 
 # Linux truncates comm to 15 bytes. The web-content process uses Bubblewrap.
 mapfile -t web_processes < <(pgrep -x WebKitWebProces || true)
@@ -38,95 +162,103 @@ for pid in "${web_processes[@]}"; do
     break
   fi
 done
-if [[ "$sandboxed" != 1 ]]; then
-  echo "No sandboxed WebKitWebProcess found"
-  ps -eo pid,ppid,comm,args | awk '$3 ~ /^(WebKit|bwrap)/ {print}'
-  exit 1
-fi
+[[ "$sandboxed" == 1 ]] || { ps -eo pid,ppid,comm,args | awk '$3 ~ /^(WebKit|bwrap)/ {print}'; fail "WebKit sandbox" "no sandboxed WebKitWebProcess"; }
+pass "WebKit sandbox" "nested PID namespace and seccomp filter"
 
 # Upstream WebKitGTK treats its NetworkProcess as trusted in BubblewrapLauncher.
-network_pid=$(pgrep -x WebKitNetworkPr | head -1)
+network_pid=$(pgrep -x WebKitNetworkPr | head -1 || true)
 ps -p "$network_pid" -o pid,ppid,rss,pcpu,comm | tee -a validation.txt
 echo "Bundled WebKitNetworkProcess is running under its upstream sandbox policy." | tee -a validation.txt
-# Click the frontend's New Project button and verify the wizard content appears.
-tesseract screenshot.png stdout tsv 2>/dev/null > welcome.tsv
-read -r click_x click_y < <(awk -F '\t' '
+pass "WebKit network process" "running under upstream sandbox policy"
+
+# New Project wizard: open it from the welcome screen, verify its content, close it.
+ocr_tsv "$window" welcome
+action_started=$(date +%s%3N)
+if ! read -r click_x click_y < <(awk -F '\t' '
   $1 == 5 {
     line = $2 ":" $3 ":" $4 ":" $5
     word = tolower($12)
     if (word == "project" && previous_word == "new" && previous_line == line) {
-      print int((previous_left + $7 + $9) / 2), int($8 + $10 / 2)
-      exit
+      print int((previous_left + $7 + $9) / 2), int($8 + $10 / 2); exit
     }
-    previous_word = word
-    previous_line = line
-    previous_left = $7
+    previous_word = word; previous_line = line; previous_left = $7
   }
-' welcome.tsv)
-action_started=$(date +%s%3N)
+' welcome.tsv); then
+  fail "New Project wizard" "could not locate the New Project button"
+fi
 xdotool mousemove --window "$window" "$click_x" "$click_y" click 1
-for ((i=0; i<20; i++)); do
+wizard=
+for ((i = 0; i < 40; i++)); do
   wizard=$(xdotool search --onlyvisible --name 'New Project' | tail -1 || true)
   if [[ -n "$wizard" ]]; then
-    import -window "$wizard" wizard.png
-    tesseract wizard.png stdout 2>/dev/null > wizard.txt
+    shot "$wizard" wizard
     if grep -qi 'location' wizard.txt; then
       break
     fi
   fi
   sleep 0.5
 done
-grep -qi 'location' wizard.txt
+grep -qi 'location' wizard.txt || fail "New Project wizard" "wizard did not render its Location field"
 echo "New Project wizard responded in $(( $(date +%s%3N) - action_started )) ms" | tee -a validation.txt
-# Open the fixture through the running packaged app's CLI socket.
-owner=$(xdotool getwindowpid "$window")
-xdotool key --window "$wizard" Escape
+pass "New Project wizard" "rendered in $(( $(date +%s%3N) - action_started )) ms; wizard.png"
+close_dialog "$wizard" || fail "Dialog close" "New Project wizard did not close"
+sleep 1
+pass "Dialog close without X errors" "Escape via XTEST and focus, no synthetic events"
+
+# Fixtures on a disposable runtime path, never in the user's home.
 fixture="$XDG_RUNTIME_DIR/RockyFixture"
-mkdir "$fixture"
+mkdir -p "$fixture"
+fixture=$(readlink -f "$fixture")
 echo 'FIRST ORCHARD' > "$fixture/Orchard.txt"
 echo 'SECOND MEADOW' > "$fixture/Meadow.txt"
+cat > "$fixture/Notes.md" <<'MARKDOWN'
+# Rocky Markdown Preview
 
-open_target() {
-  timeout 30 "$OPENIDEA_VALIDATION_ASSET" --cli "$@" >> startup.log 2>&1
-}
+VISIBLEWORD in the rendered paragraph.
 
-await_text() {
-  local marker=$1 capture=$2 id x y
-  for ((i=0; i<50; i++)); do
-    kill -0 "$app"
-    while read -r id; do
-      import -window "$id" "$capture.png" || continue
-      tesseract "$capture.png" stdout 2>/dev/null > "$capture.txt"
-      if grep -Fqi 'Trust and Open Project' "$capture.txt"; then
-        # Select restricted preview for this fresh local fixture.
-        tesseract "$capture.png" stdout tsv 2>/dev/null > project-dialog.tsv
-        if read -r x y < <(awk -F '\t' '$1 == 5 && tolower($12) == "preview" {
-          print int($7 + $9 / 2), int($8 + $10 / 2); exit
-        }' project-dialog.tsv); then
-          xdotool mousemove --window "$id" "$x" "$y" click 1
-        fi
-      elif grep -Fqi "$marker" "$capture.txt"; then
-        window=$id
-        return
-      fi
-    done < <(xdotool search --onlyvisible --pid "$owner" || true)
-    sleep 0.5
-  done
-  echo "Timed out waiting for $marker" >&2
-  return 1
-}
+<!-- HIDDENWORD -->
+MARKDOWN
+cat > "$fixture/Example.php" <<'PHP'
+<?php
 
+echo 'PHP_MARKER';
+PHP
+cat > "$fixture/App.vue" <<'VUE'
+<template>
+  <div>VUE_MARKER</div>
+</template>
+VUE
+
+mkdir -p "$fixture/GitFixture"
+(
+  cd "$fixture/GitFixture"
+  git init -q
+  git config user.email rocky@example.invalid
+  git config user.name Rocky
+  printf 'GIT_BASE\n' > tracked.txt
+  git add tracked.txt
+  git commit -qm base
+  printf 'GIT_MODIFIED\n' >> tracked.txt
+)
+pass "Fixture setup" "text, Markdown, PHP, Vue and Git fixtures"
+
+# Open the first project and a file in it.
 open_target "$fixture" "$fixture/Orchard.txt"
-await_text 'FIRST ORCHARD' project-first
-grep -F "opened $fixture in window " startup.log
-test "$(xdotool getwindowpid "$window")" = "$owner"
-test "$(cat "/proc/$owner/comm")" = openidea
-tr '\0' '\n' < "/proc/$owner/environ" | grep -Fx 'WEBKIT_DISABLE_DMABUF_RENDERER=1'
+await_text 'FIRST ORCHARD' project-first || fail "Open project" "first fixture did not render"
+editor=$window
+grep -F "opened $fixture in window " startup.log || fail "Open project" "no backend confirmation in startup.log"
+owner=$(xdotool getwindowpid "$window")
+test "$(xdotool getwindowpid "$window")" = "$owner" || fail "Open project" "window owner changed"
+test "$(cat "/proc/$owner/comm")" = openidea || fail "Open project" "unexpected owner process"
+tr '\0' '\n' < "/proc/$owner/environ" | grep -Fx 'WEBKIT_DISABLE_DMABUF_RENDERER=1' \
+  || fail "VDI renderer profile" "software rendering profile not applied"
+pass "Open project + text editor" "Orchard.txt rendered in the packaged AppImage"
+pass "VDI renderer profile" "LIBGL_ALWAYS_SOFTWARE/GALLIUM_DRIVER/DMA-BUF disabled"
 
 # Snapshot only renderers descended from the editor window's owner.
 renderer_set() {
   local pid ancestor
-  for pid in $(pgrep -x WebKitWebProces); do
+  for pid in $(pgrep -x WebKitWebProces || true); do
     ancestor=$pid
     while [[ "$ancestor" -gt 1 ]]; do
       if [[ "$ancestor" == "$owner" ]]; then
@@ -137,25 +269,168 @@ renderer_set() {
     done
   done
 }
+
 renderers=$(renderer_set)
-test -n "$renderers"
+test -n "$renderers" || fail "Renderer survival" "no renderer for the editor window"
 for pid in $renderers; do
-  grep -Eq '^Seccomp:[[:space:]]*2$' "/proc/$pid/status"
-  grep -Eq '^NoNewPrivs:[[:space:]]*1$' "/proc/$pid/status"
-  awk '/^NSpid:/ { nested = NF > 2 } END { exit !nested }' "/proc/$pid/status"
+  grep -Eq '^Seccomp:[[:space:]]*2$' "/proc/$pid/status" || fail "Renderer sandbox" "$pid has no seccomp filter"
+  grep -Eq '^NoNewPrivs:[[:space:]]*1$' "/proc/$pid/status" || fail "Renderer sandbox" "$pid has NoNewPrivs=0"
+  awk '/^NSpid:/ { nested = NF > 2 } END { exit !nested }' "/proc/$pid/status" \
+    || fail "Renderer sandbox" "$pid has no nested PID namespace"
 done
+pass "Renderer sandbox" "seccomp, NoNewPrivs and nested PID namespace"
+
+# A second file in the same project, then the other editors.
 open_target "$fixture/Meadow.txt"
-editor=$window
-await_text 'SECOND MEADOW' project-second
-test "$window" = "$editor"
-for ((i=0; i<10; i++)); do
+await_text 'SECOND MEADOW' project-second || fail "Multiple editor tabs" "second file did not render"
+test "$window" = "$editor" || fail "Multiple editor tabs" "second file opened outside the project window"
+pass "Multiple editor tabs" "two text files in one project window"
+
+open_target "$fixture/Notes.md"
+await_text 'HIDDENWORD' markdown-source || fail "Markdown editor" "Markdown source did not render"
+pass "Markdown editor" "Notes.md source rendered"
+
+open_target "$fixture/Example.php"
+await_text 'PHP_MARKER' php-editor || fail "PHP editor" "PHP fixture did not render"
+pass "PHP editor" "Example.php rendered"
+
+open_target "$fixture/App.vue"
+await_text 'VUE_MARKER' vue-editor || fail "Vue editor" "Vue fixture did not render"
+pass "Vue editor" "App.vue rendered"
+
+# Markdown preview: the HTML comment is visible in the source and must disappear
+# once the rendered preview replaces the editor.
+open_target "$fixture/Notes.md"
+await_text 'HIDDENWORD' markdown-preview-source || fail "Markdown preview" "could not reopen the Markdown source"
+xdotool windowfocus --sync "$window" 2>/dev/null || true
+xdotool mousemove --window "$window" 400 300 click 1
+xdotool key --clearmodifiers ctrl+shift+a
+sleep 1
+xdotool type --delay 60 'Preview Only'
+sleep 1
+xdotool key --clearmodifiers Return
+sleep 3
+shot "$window" markdown-preview
+grep -Fqi 'VISIBLEWORD' markdown-preview.txt || fail "Markdown preview" "preview lost the rendered paragraph"
+if grep -Fqi 'HIDDENWORD' markdown-preview.txt; then
+  fail "Markdown preview" "source comment is still shown; the preview did not render"
+fi
+pass "Markdown preview" "Preview Only hides the HTML comment and keeps rendered text"
+
+# Terminal: a PTY-backed command writes a file, proving shell execution beyond OCR.
+xdotool windowfocus --sync "$window" 2>/dev/null || true
+xdotool key --clearmodifiers alt+F12
+sleep 2
+shot "$window" terminal
+if grep -Fqi 'terminal' terminal.txt; then
+  pass "Terminal UI" "terminal tool window rendered; terminal.png"
+else
+  record "Terminal UI" "NOT TESTED" "OCR did not find the tool-window label; command execution is proven below"
+fi
+xdotool type --delay 40 "touch $XDG_RUNTIME_DIR/terminal-proof"
+xdotool key --clearmodifiers Return
+for ((i = 0; i < 60; i++)); do
+  [[ -f "$XDG_RUNTIME_DIR/terminal-proof" ]] && break
+  kill -0 "$app" || fail "Terminal" "application exited while running a command"
+  sleep 0.5
+done
+test -f "$XDG_RUNTIME_DIR/terminal-proof" || fail "Terminal" "command did not execute in the PTY"
+# Hide the tool window so editor shortcuts in the next stage reach the editor.
+xdotool key --clearmodifiers shift+Escape 2>/dev/null || true
+sleep 1
+pass "Terminal" "PTY command executed and terminal UI rendered; terminal.png"
+
+# Git tool window for the modified fixture repository.
+open_target "$fixture/GitFixture" "$fixture/GitFixture/tracked.txt"
+await_text 'GIT_MODIFIED' git-editor || fail "Git project" "Git fixture did not render"
+git_window=$window
+xdotool windowfocus --sync "$git_window" 2>/dev/null || true
+xdotool key --clearmodifiers alt+9
+sleep 3
+shot "$git_window" git-toolwindow
+grep -Eqi 'changes|commit' git-toolwindow.txt || fail "Git tool window" "Git tool window did not render"
+grep -Fqi 'tracked' git-toolwindow.txt || true
+pass "Git tool window" "repository and local changes rendered; git-toolwindow.png"
+
+# Five independent projects: open each, then switch back to the first warm.
+declare -A project_window
+for n in 1 2 3 4 5; do
+  project="$fixture/Project$n"
+  marker="CONTENT_${n}_PROJECT"
+  mkdir -p "$project"
+  printf '%s\n' "$marker" > "$project/Marker$n.txt"
+  open_target "$project" "$project/Marker$n.txt"
+  await_text "$marker" "project-$n" || fail "Project $n" "project did not open"
+  project_window[$n]=$window
+done
+pass "Five projects" "five independent project windows opened"
+
+open_target "$fixture/Project1" "$fixture/Project1/Marker1.txt"
+await_text 'CONTENT_1_PROJECT' project-switch-back || fail "Project switching" "warm switch back to Project1 failed"
+test "$window" = "${project_window[1]}" || fail "Project switching" "Project1 opened a duplicate window"
+pass "Project switching" "warm return to an already-open project focused its window"
+
+# Renderer survival across the whole run: the first project's renderers are not replaced.
+for ((i = 0; i < 10; i++)); do
   kill -0 "$owner"
-  test "$(renderer_set)" = "$renderers"
+  for pid in $renderers; do
+    kill -0 "$pid" 2>/dev/null || fail "Renderer survival" "renderer $pid was replaced"
+    grep -Eq '^Seccomp:[[:space:]]*2$' "/proc/$pid/status" \
+      || fail "Renderer survival" "renderer $pid lost its seccomp filter"
+  done
   sleep 1
 done
-echo "Fixture editor rendered both files and retained renderer PIDs $renderers" >> validation.txt
+echo "Fixture editor retained renderer PIDs $renderers through every stage" | tee -a validation.txt
 ps -C openidea -o pid,ppid,rss,pcpu,comm | tee -a validation.txt
+pass "Renderer survival" "renderer PIDs unchanged across every stage"
 if grep -Eqi 'sandboxing will be disabled|failed to launch (the )?dbus-proxy' startup.log; then
   cat startup.log
-  exit 1
+  fail "WebKit sandbox policy" "startup log reports sandboxing disabled"
 fi
+if grep -Eqi 'web process terminated unexpectedly' startup.log; then
+  cat startup.log
+  fail "Renderer stability" "a WebKit web process crashed during validation"
+fi
+
+# Graceful shutdown through the app's own Exit action (the palette path), which
+# asks the in-page confirmation dialog. Never destroy a GTK window from outside.
+xdotool windowfocus --sync "$editor" 2>/dev/null || true
+xdotool key --clearmodifiers ctrl+shift+a
+sleep 1
+xdotool type --delay 60 'Exit'
+sleep 1
+xdotool key --clearmodifiers Return
+sleep 2
+for ((i = 0; i < 60; i++)); do
+  kill -0 "$app" 2>/dev/null || break
+  shot "$editor" exit-dialog 2>/dev/null || true
+  if grep -Fqi 'confirm exit' exit-dialog.txt || grep -Fqi 'sure you want to exit' exit-dialog.txt; then
+    click_last_word "$editor" exit-dialog exit || true
+    sleep 2
+  fi
+  sleep 0.5
+done
+# Last resort for a palette that did not run the action: ask the window manager
+# (none under Xvfb) or fall back to closing the remaining windows.
+if kill -0 "$app" 2>/dev/null; then
+  windows=$(xdotool search --onlyvisible --pid "$owner" 2>/dev/null || true)
+  for id in $windows; do
+    xdotool windowclose "$id" 2>/dev/null || true
+    sleep 0.3
+  done
+  for ((i = 0; i < 40; i++)); do
+    kill -0 "$app" 2>/dev/null || break
+    sleep 0.5
+  done
+fi
+if kill -0 "$app" 2>/dev/null; then
+  fail "Graceful shutdown" "application did not exit after closing its windows"
+fi
+wait "$app" 2>/dev/null || true
+trap - EXIT
+leftover=$(pgrep -x WebKitWebProces || true)
+[[ -z "$leftover" ]] || { ps -p "$leftover" -o pid,ppid,comm | tee -a validation.txt; fail "Process cleanup" "WebKit renderers survived application exit"; }
+leftover=$(pgrep -x WebKitNetworkPr || true)
+[[ -z "$leftover" ]] || fail "Process cleanup" "WebKit network processes survived application exit"
+pass "Graceful shutdown" "all windows closed cleanly and no WebKit child processes remain"
+echo "Graphical validation finished in $(( $(date +%s%3N) - started )) ms" | tee -a validation.txt

@@ -44,3 +44,6 @@ CLAUDE.local.md
 
 # Local reference screenshots
 pycharm-screenshots/
+
+__pycache__/
+*.pyc

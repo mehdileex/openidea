@@ -101,6 +101,31 @@ download "$work/runtime" \
   617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 chmod +x "$work/appimagetool"
 python3 scripts/rocky/collect-deps.py "$appdir"
+# Host libraries copied from /usr/lib64 keep their build RPATHs (pulseaudio,
+# tracker). They must resolve through the bundle (AppRun's LD_LIBRARY_PATH),
+# never through an absolute host path that may be absent or of another release.
+while IFS= read -r -d '' elf; do
+  rpath=$(patchelf --print-rpath "$elf" 2>/dev/null || true)
+  [[ -n "$rpath" ]] || continue
+  kept=
+  IFS=: read -r -a parts <<<"$rpath"
+  for part in "${parts[@]}"; do
+    [[ -n "$part" ]] || continue
+    case "$part" in
+      /*) ;;
+      *) kept+="${kept:+:}$part" ;;
+    esac
+  done
+  if [[ "$kept" != "$rpath" ]]; then
+    if [[ -n "$kept" ]]; then
+      patchelf --set-rpath "$kept" "$elf"
+    else
+      patchelf --remove-rpath "$elf"
+    fi
+  fi
+done < <(find "$appdir" -type f -print0 | while IFS= read -r -d '' file; do
+  [[ "$(head -c 4 "$file")" == $'\x7fELF' ]] && printf '%s\0' "$file"
+done)
 for loader in "$usr"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do
   name=${loader##*/}
   if [[ ! -e "$usr/lib/$name" ]]; then

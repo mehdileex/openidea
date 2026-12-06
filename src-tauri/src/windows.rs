@@ -1358,6 +1358,15 @@ fn create_window_for(
         config.y = Some(pos.y + CASCADE);
         config.center = false;
     }
+    // Opening a saved project is not a retry; an explicit open clears the
+    // "crashed repeatedly" guard so normal session restoration resumes.
+    #[cfg(target_os = "linux")]
+    if !restoring
+        && let Some(project) = launch.project.as_ref()
+        && let Some(state) = app.try_state::<AppState>()
+    {
+        crate::webview_recovery::clear_project(&state.config_dir, &project.0);
+    }
     app.state::<WindowsState>().set_launch(&label, launch);
     if tab_target.is_some() {
         #[cfg(target_os = "macos")]

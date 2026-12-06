@@ -20,6 +20,8 @@ mod jump_list;
 mod linux_webkit;
 #[cfg(any(target_os = "linux", test))]
 mod linux_window_state;
+#[cfg(target_os = "linux")]
+mod webview_recovery;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -158,6 +160,8 @@ pub fn run() {
     let app = app.plugin(linux_window_state::plugin());
     #[cfg(target_os = "linux")]
     let app = app.plugin(linux_webkit::smooth_scrolling_plugin());
+    #[cfg(target_os = "linux")]
+    let app = app.plugin(webview_recovery::init());
     #[cfg(not(target_os = "linux"))]
     let window_state = tauri_plugin_window_state::Builder::default()
         .with_state_flags(window_state_flags())
